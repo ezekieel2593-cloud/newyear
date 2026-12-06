@@ -41,16 +41,17 @@ PEARL = "#f7f3ef"     # фон
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 
-def _data_uri(name: str) -> str:
+def _data_uri(name: str, mime: str = "image/jpeg") -> str:
     """Картинка фона, встроенная в HTML (не зависит от путей и base_url)."""
     path = ASSETS / name
     if not path.exists():
         return ""
-    return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode()
+    return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
 
 
 COVER_BG = _data_uri("cover_bg.jpg")
 PAGE_BG = _data_uri("page_bg.jpg")
+COVER_PORTRAIT = _data_uri("cover_portrait.png", "image/png")
 
 CSS = f"""
 @page {{
@@ -117,7 +118,9 @@ body {{
 .wheel-core {{ left: 43mm; top: 85mm; width: 24mm; height: 24mm; border-radius: 50%;
   background: radial-gradient(circle at 34% 30%, #ffffff 0%, #f3eee9 40%, #d9cfc6 100%); }}
 .glyph {{ width: 8mm; text-align: center; font-family: "DejaVu Sans", sans-serif; font-size: 10pt; color: #9b867a; }}
-.arc-num {{ left: 14mm; width: 82mm; top: 140mm; text-align: center; }}
+.portrait {{ left: 0; top: 79.4mm; width: 117.5mm; height: 97mm; }}
+.portrait img {{ width: 117.5mm; height: 97mm; display: block; }}
+.arc-num {{ margin-top: 8mm; text-align: center; }}
 .arc-num .n {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 40pt; color: {COCOA}; line-height: 1; }}
 .arc-num .l {{ font-size: 6.5pt; letter-spacing: 1.6pt; color: {COCOA}; margin-top: 2mm; }}
 .arc-num .a {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 13pt; color: {INK}; margin-top: 1mm; }}
@@ -319,9 +322,7 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
 
     cover = f"""
 <section class="cover">
-  {_wheel()}
-  <div class="arc-num"><div class="n">{yn}</div><div class="l">АРКАН 2027 ГОДА</div>
-    <div class="a">{escape(year['name'])}</div></div>
+  {f'<div class="portrait"><img src="{COVER_PORTRAIT}"></div>' if COVER_PORTRAIT else _wheel()}
   <div class="cover-top">КОД 2027  /  ПЕРСОНАЛЬНЫЙ ГАЙД</div>
   <div class="cover-text">
     <div class="title">Твой<br>2027</div>
@@ -330,6 +331,8 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
     <div class="tags">ДЕНЬГИ · ЛЮБОВЬ · РЕСУРС<br>12 МЕСЯЦЕВ</div>
     <div class="name">{escape(name)}</div>
     <div class="meta">{' · '.join(meta)}<br>{sign_line}</div>
+    <div class="arc-num"><div class="n">{yn}</div><div class="l">АРКАН 2027 ГОДА</div>
+      <div class="a">{escape(year['name'])}</div></div>
   </div>
   <div class="cover-foot">СОЗДАНО {datetime.now().strftime('%d.%m.%Y')} · ТОЛЬКО ДЛЯ ТЕБЯ</div>
 </section>"""
