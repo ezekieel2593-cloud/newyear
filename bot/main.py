@@ -9,14 +9,23 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import BotCommand, BotCommandScopeDefault
 
 from bot.config import get_settings
 from bot.database import Database
-from bot.handlers import admin, payment, start
+from bot.handlers import admin, menu, payment, start
 from bot.services.delivery import Delivery
 from bot.services.llm_service import LLMService
 from bot.services.payment_service import PaymentService
 from bot.services.pdf_service import PdfService
+
+
+BOT_COMMANDS = [
+    BotCommand(command="start", description="Главное меню"),
+    BotCommand(command="calc", description="Новый расчёт на 2027 год"),
+    BotCommand(command="tariffs", description="Полные PDF-прогнозы"),
+    BotCommand(command="promo", description="Активировать промокод"),
+]
 
 
 async def main() -> None:
@@ -44,7 +53,9 @@ async def main() -> None:
     delivery = Delivery(db, llm, pdf, payments, admin_id=settings.admin_id)
 
     dp = Dispatcher(storage=MemoryStorage(), db=db, llm=llm, payments=payments, delivery=delivery)
-    dp.include_routers(admin.router, payment.router, start.router)
+    # menu первым: кнопки нижнего меню работают в любом состоянии анкеты
+    dp.include_routers(menu.router, admin.router, payment.router, start.router)
+    await bot.set_my_commands(BOT_COMMANDS, scope=BotCommandScopeDefault())
 
     watcher = asyncio.create_task(delivery.watch_payments(bot)) if payments.enabled else None
     try:

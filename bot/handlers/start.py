@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.config import get_settings
 from bot.database import Database
 from bot.keyboards import inline as kb
+from bot.keyboards.reply import main_reply
 from bot.services.calculator import ARCANA, ZODIAC_EMOJI, calculate_profile, parse_date
 from bot.services.delivery import Delivery, profile_ready
 from bot.services.llm_service import LLMService
@@ -47,19 +48,17 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject,
             await ask_name(message, state)
             return
 
-    await message.answer(WELCOME, reply_markup=kb.main_menu())
+    await send_welcome(message)
 
 
-@router.callback_query(F.data == "nav:menu")
-async def nav_menu(call: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
-    await call.message.answer(WELCOME, reply_markup=kb.main_menu())
-    await call.answer()
+# ---------------- общие экраны (используются и inline-кнопками, и нижним меню) ----------------
+async def send_welcome(message: Message) -> None:
+    # Нижнее меню крепится к приветствию, inline-меню идёт следующим сообщением
+    await message.answer(WELCOME, reply_markup=main_reply())
+    await message.answer("С чего начнём? 👇", reply_markup=kb.main_menu())
 
 
-@router.callback_query(F.data == "menu:tariffs")
-async def menu_tariffs(call: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
+async def send_tariffs(message: Message) -> None:
     s = get_settings()
     text = (
         PDF_CONTENTS
@@ -71,12 +70,10 @@ async def menu_tariffs(call: CallbackQuery, state: FSMContext) -> None:
         f"выгода {2 * s.price_combo - s.price_duo} ₽\n"
         f"🎁 <b>Подарочный сертификат</b> (Комбо для друга): {s.price_gift} ₽\n"
     )
-    await call.message.answer(text, reply_markup=kb.tariffs_menu())
-    await call.answer()
+    await message.answer(text, reply_markup=kb.tariffs_menu())
 
 
-@router.callback_query(F.data == "menu:gift")
-async def menu_gift(call: CallbackQuery) -> None:
+async def send_gift(message: Message) -> None:
     text = (
         "🎁 <b>Прогноз на 2027 год в подарок</b>\n\n"
         "Отличный подарок на Новый год или день рождения!\n\n"
@@ -84,7 +81,43 @@ async def menu_gift(call: CallbackQuery) -> None:
         "и получит полный Комбо-разбор.\n\n"
         "👯‍♀️ <b>Для себя + подруги</b>: два именных Комбо-PDF сразу, нужны имя и дата рождения подруги."
     )
-    await call.message.answer(text, reply_markup=kb.gift_menu())
+    await message.answer(text, reply_markup=kb.gift_menu())
+
+
+async def send_modes_or_calc(message: Message, state: FSMContext, db: Database, user_id: int) -> None:
+    """Есть данные: сразу выбор направления. Нет: мягко переводим на анкету."""
+    user = await db.get_user(user_id)
+    if profile_ready(user):
+        await state.clear()
+        await message.answer(
+            "Выбери направление прогноза на 2027 год 👇",
+            reply_markup=kb.modes(await db.get_free_used(user_id)),
+        )
+        return
+    await message.answer(
+        "🌙 Чтобы открыть прогноз, мне нужны твои данные: имя, дата, время и город рождения. "
+        "Это займёт меньше минуты ✨"
+    )
+    await ask_name(message, state)
+
+
+@router.callback_query(F.data == "nav:menu")
+async def nav_menu(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await call.message.answer("С чего начнём? 👇", reply_markup=kb.main_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "menu:tariffs")
+async def menu_tariffs(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await send_tariffs(call.message)
+    await call.answer()
+
+
+@router.callback_query(F.data == "menu:gift")
+async def menu_gift(call: CallbackQuery) -> None:
+    await send_gift(call.message)
     await call.answer()
 
 
@@ -256,7 +289,8 @@ async def choose_mode(call: CallbackQuery, db: Database, llm: LLMService) -> Non
         pass
 
     await call.message.answer(
-        f"<b>{title}: бесплатный мини-разбор</b>\n\n{escape(text)}\n\n"
+        # text уже безопасный HTML (экранирован в LLMService, разрешён только <b>)
+        f"<b>{title}: бесплатный мини-разбор</b>\n\n{text}\n\n"
         "👇 <b>Получи полный PDF-прогноз на 2027 год:</b>",
         reply_markup=kb.purchase(mode),
     )
