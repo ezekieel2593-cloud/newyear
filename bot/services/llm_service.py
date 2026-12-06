@@ -6,7 +6,7 @@ import re
 from html import escape
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 
 from bot.services.calculator import (
     ARCANA,
@@ -190,15 +190,31 @@ class LLMService:
             else None
         )
 
+    async def _create(self, messages: list[dict[str, str]], max_tokens: int, temperature: float | None):
+        """Запрос к chat.completions. Рассуждающие модели (gpt-5, o-серия) не принимают temperature
+        и max_tokens: при такой ошибке повторяем с max_completion_tokens без temperature."""
+        assert self.client is not None
+        try:
+            kw: dict[str, Any] = {"max_tokens": max_tokens}
+            if temperature is not None:
+                kw["temperature"] = temperature
+            return await self.client.chat.completions.create(model=self.model, messages=messages, **kw)
+        except BadRequestError as e:
+            msg = str(e).lower()
+            if "max_tokens" not in msg and "temperature" not in msg and "unsupported" not in msg:
+                raise
+            log.info("Модель %s не приняла max_tokens/temperature, повтор с max_completion_tokens", self.model)
+            # запас под скрытые рассуждения модели
+            return await self.client.chat.completions.create(
+                model=self.model, messages=messages, max_completion_tokens=max_tokens * 3,
+            )
+
     async def diagnose(self) -> str:
         """Пробный запрос к LLM для /llm: возвращает понятный статус или текст ошибки."""
         if self.client is None:
             return "❌ LLM_API_KEY пустой: бот пишет шаблонные тексты без ИИ."
         try:
-            resp = await self.client.chat.completions.create(
-                model=self.model, messages=[{"role": "user", "content": "Ответь одним словом: работает?"}],
-                max_tokens=10,
-            )
+            resp = await self._create([{"role": "user", "content": "Ответь одним словом: работает?"}], 50, None)
             answer = (resp.choices[0].message.content or "").strip()
             return f"✅ ИИ отвечает. Модель: {self.model}, base_url: {self.client.base_url}\nОтвет: {answer}"
         except Exception as e:  # noqa: BLE001
@@ -208,14 +224,9 @@ class LLMService:
         if self.client is None:
             return None
         try:
-            resp = await self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                max_tokens=max_tokens,
-                temperature=temperature,
+            resp = await self._create(
+                [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+                max_tokens, temperature,
             )
             text = (resp.choices[0].message.content or "").strip()
             return text or None

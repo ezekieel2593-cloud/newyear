@@ -16,8 +16,8 @@ class Settings(BaseModel):
     admin_id: int = 0
 
     llm_api_key: str = ""
-    llm_base_url: str = "https://openrouter.ai/api/v1"
-    llm_model: str = "deepseek/deepseek-chat"
+    llm_base_url: str = "https://api.proxyapi.ru/v1"
+    llm_model: str = "openai/gpt-4.1-mini"
 
     payment_token: str = ""
     yookassa_shop_id: str = ""
@@ -34,7 +34,7 @@ class Settings(BaseModel):
     @field_validator("llm_base_url")
     @classmethod
     def _strip_slash(cls, v: str) -> str:
-        return v.rstrip("/") or "https://openrouter.ai/api/v1"
+        return v.rstrip("/") or "https://api.proxyapi.ru/v1"
 
     @field_validator("bot_username")
     @classmethod
@@ -65,8 +65,8 @@ def get_settings() -> Settings:
         bot_username=_env("BOT_USERNAME"),
         admin_id=_int("ADMIN_ID", 0),
         llm_api_key=_env("LLM_API_KEY"),
-        llm_base_url=_env("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
-        llm_model=_env("LLM_MODEL", "deepseek/deepseek-chat"),
+        llm_base_url=_env("LLM_BASE_URL", "https://api.proxyapi.ru/v1"),
+        llm_model=_env("LLM_MODEL", "openai/gpt-4.1-mini"),
         payment_token=_env("PAYMENT_TOKEN"),
         yookassa_shop_id=_env("YOOKASSA_SHOP_ID"),
         yookassa_secret_key=_env("YOOKASSA_SECRET_KEY"),
