@@ -6,6 +6,7 @@ class Profile(StatesGroup):
     birth_date = State()
     birth_time = State()
     birth_city = State()
+    solar_city = State()  # город, где человек встречает день рождения 2027 (для карты Соляра)
 
 
 class DuoFriend(StatesGroup):

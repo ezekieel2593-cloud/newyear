@@ -16,12 +16,22 @@ from bot.keyboards.reply import main_reply
 from bot.services.calculator import ARCANA, ZODIAC_EMOJI, calculate_profile, parse_date
 from bot.services.delivery import Delivery, profile_ready
 from bot.services.llm_service import LLMService
+from bot.services.solar_service import attach_solar, geocode_async, solar_summary_html
 from bot.states import Profile
 from bot.texts import NEED_PROFILE, PDF_CONTENTS, PROMO_RESULTS, WELCOME
 
 router = Router(name="start")
 
 TIME_RE = re.compile(r"^([01]?\d|2[0-3])[:.\- ]([0-5]\d)$")
+
+# Направления, в которых строится карта Соляра 2027
+SOLAR_MODES = ("astro", "combo")
+SOLAR_QUESTION = (
+    "🎂 <b>Ещё один вопрос для точной карты Соляра</b>\n\n"
+    "В каком городе вы планируете встречать свой день рождения в 2027 году? "
+    "(Для точного построения карты Соляра)\n\n"
+    "Напиши название города или нажми кнопку 👇"
+)
 
 
 async def ask_name(message: Message, state: FSMContext) -> None:
@@ -208,6 +218,7 @@ async def step_city(message: Message, state: FSMContext, db: Database, delivery:
         birth_date=data["birth_date"],
         birth_time=data.get("birth_time"),
         birth_city=city,
+        solar_city=None,  # новые данные рождения: город Соляра уточним при выборе Астрологии/Комбо
         zodiac_sign=calc["zodiac_sign"],
         arcana_personal=calc["arcana_personal"],
         arcana_year=calc["arcana_year"],
@@ -252,7 +263,7 @@ async def nav_modes(call: CallbackQuery, db: Database) -> None:
 
 
 @router.callback_query(F.data.startswith("mode:"))
-async def choose_mode(call: CallbackQuery, db: Database, llm: LLMService) -> None:
+async def choose_mode(call: CallbackQuery, state: FSMContext, db: Database, llm: LLMService) -> None:
     mode = call.data.split(":", 1)[1]
     if mode not in kb.MODE_TITLES:
         await call.answer()
@@ -265,22 +276,38 @@ async def choose_mode(call: CallbackQuery, db: Database, llm: LLMService) -> Non
         return
 
     await db.save_profile(uid, selected_mode=mode)
+    await call.answer()
+    # Для Астрологии и Комбо сначала уточняем город, где человек встретит день рождения 2027
+    if mode in SOLAR_MODES and not user.get("solar_city"):
+        await _ask_solar_city(call.message, state, mode, then="mode")
+        return
+    await _open_mode(call.message, uid, mode, db, llm)
+
+
+async def _open_mode(message: Message, uid: int, mode: str, db: Database, llm: LLMService) -> None:
+    """Бесплатный мини-разбор по направлению (или предложение PDF, если он уже получен)."""
+    user = await db.get_user(uid)
     free_used = await db.get_free_used(uid)
     title = kb.MODE_TITLES[mode]
 
     if mode in free_used:
-        await call.message.answer(
+        await message.answer(
             f"{title}\n\n"
             "Бесплатный мини-разбор по этому направлению ты уже получил(-а) 💫\n"
             "Полная картина 2027 года по месяцам, деньгам и любви есть в персональном PDF 👇",
             reply_markup=kb.purchase(mode),
         )
-        await call.answer()
         return
 
-    await call.answer("Составляю твой прогноз…")
-    wait = await call.message.answer("🔭 Считываю энергии 2027 года… Это займёт несколько секунд.")
-    await call.message.bot.send_chat_action(call.message.chat.id, "typing")
+    wait = await message.answer(
+        "🔭 Рассчитываю карту твоего Соляра 2027… Это займёт несколько секунд."
+        if mode in SOLAR_MODES else "🔭 Считываю энергии 2027 года… Это займёт несколько секунд."
+    )
+    await message.bot.send_chat_action(message.chat.id, "typing")
+    summary = ""
+    if mode in SOLAR_MODES:
+        user = await attach_solar(user)  # точный Соляр или космограмма; None не ломает разбор
+        summary = solar_summary_html(user.get("solar"))
     text = await llm.generate_free_preview(user, mode)
     await db.mark_free_used(uid, mode)
     try:
@@ -288,17 +315,98 @@ async def choose_mode(call: CallbackQuery, db: Database, llm: LLMService) -> Non
     except Exception:  # noqa: BLE001
         pass
 
-    await call.message.answer(
+    await message.answer(
         # text уже безопасный HTML (экранирован в LLMService, разрешён только <b>)
-        f"<b>{title}: бесплатный мини-разбор</b>\n\n{text}\n\n"
+        f"<b>{title}: бесплатный мини-разбор</b>\n\n"
+        + (f"{summary}\n\n" if summary else "")
+        + f"{text}\n\n"
         "👇 <b>Получи полный PDF-прогноз на 2027 год:</b>",
         reply_markup=kb.purchase(mode),
     )
 
 
+# ---------------- город встречи Соляра 2027 ----------------
+async def _ask_solar_city(message: Message, state: FSMContext, mode: str, then: str) -> None:
+    """then: mode — после ответа открыть мини-разбор; purchase — вернуться к тарифам."""
+    await state.set_state(Profile.solar_city)
+    await state.update_data(solar_mode=mode, solar_then=then, solar_tries=0)
+    await message.answer(SOLAR_QUESTION, reply_markup=kb.solar_city())
+
+
+async def _after_solar(message: Message, state: FSMContext, uid: int, db: Database, llm: LLMService) -> None:
+    data = await state.get_data()
+    await state.clear()
+    user = await db.get_user(uid) or {}
+    mode = data.get("solar_mode") or user.get("selected_mode") or "astro"
+    if mode not in kb.MODE_TITLES:
+        mode = "astro"
+    if data.get("solar_then") == "purchase":
+        await message.answer("✅ Город Соляра сохранён: полный PDF будет построен по нему 👇",
+                             reply_markup=kb.purchase(mode))
+        return
+    await _open_mode(message, uid, mode, db, llm)
+
+
+@router.callback_query(F.data == "solar:change")
+async def solar_change(call: CallbackQuery, state: FSMContext, db: Database) -> None:
+    user = await db.get_user(call.from_user.id)
+    await call.answer()
+    if not profile_ready(user):
+        await call.message.answer(NEED_PROFILE, reply_markup=kb.main_menu())
+        return
+    mode = user.get("selected_mode") if user.get("selected_mode") in SOLAR_MODES else "astro"
+    await _ask_solar_city(call.message, state, mode, then="purchase")
+
+
+@router.callback_query(F.data == "solar:same")
+async def solar_same(call: CallbackQuery, state: FSMContext, db: Database, llm: LLMService) -> None:
+    uid = call.from_user.id
+    user = await db.get_user(uid)
+    if not profile_ready(user):
+        await call.answer()
+        await call.message.answer(NEED_PROFILE, reply_markup=kb.main_menu())
+        return
+    await db.save_profile(uid, solar_city=user.get("birth_city"))
+    await call.answer("📍 Строю Соляр по городу рождения")
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:  # noqa: BLE001
+        pass
+    await _after_solar(call.message, state, uid, db, llm)
+
+
+@router.message(Profile.solar_city, F.text)
+async def step_solar_city(message: Message, state: FSMContext, db: Database, llm: LLMService) -> None:
+    city = message.text.strip()
+    if not (2 <= len(city) <= 80) or city.startswith("/"):
+        await message.answer("Напиши, пожалуйста, название города 🙂", reply_markup=kb.solar_city())
+        return
+    await message.bot.send_chat_action(message.chat.id, "typing")
+    place = await geocode_async(city)
+    data = await state.get_data()
+    if place is None and not data.get("solar_tries"):
+        await state.update_data(solar_tries=1)
+        await message.answer(
+            f"🤔 Не получилось найти город «{escape(city)}» на карте. Проверь написание "
+            "(например <code>Сочи</code> или <code>Дубай</code>) или нажми кнопку 👇",
+            reply_markup=kb.solar_city(),
+        )
+        return
+    await db.save_profile(message.from_user.id, solar_city=city)
+    if place:
+        await message.answer(f"📍 Город Соляра: <b>{escape(place.name)}</b> ✅")
+    else:
+        await message.answer(
+            f"📍 Город «{escape(city)}» сохранён. Если он так и не найдётся на карте, "
+            "Соляр будет построен по городу рождения."
+        )
+    await _after_solar(message, state, message.from_user.id, db, llm)
+
+
 @router.message(Profile.birth_date)
 @router.message(Profile.birth_time)
 @router.message(Profile.birth_city)
+@router.message(Profile.solar_city)
 @router.message(Profile.name)
 async def non_text(message: Message) -> None:
     await message.answer("Пожалуйста, ответь текстом ✍️")

@@ -12,9 +12,10 @@ from aiogram.types import FSInputFile
 
 from bot.database import Database
 from bot.services.calculator import calculate_profile
-from bot.services.llm_service import LLMService
+from bot.services.llm_service import LLMService, mode_of_tariff
 from bot.services.payment_service import PaymentService
 from bot.services.pdf_service import PdfService
+from bot.services.solar_service import attach_solar
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,9 @@ class Delivery:
     # ---------- выдача ----------
     async def _send_report(self, bot: Bot, chat_id: int, profile: dict, tariff: str, order_id: int,
                            caption: str) -> None:
+        if mode_of_tariff(tariff) != "matrix":
+            # Один расчёт Соляра 2027 на отчёт: его же видят и LLM-промпт, и таблица в PDF
+            profile = await attach_solar(profile)
         text = await self.llm.generate_full_report(profile, tariff)
         path = await self.pdf.render_report(profile, tariff, text, order_id)
         await bot.send_document(chat_id, FSInputFile(path, filename=path.name), caption=caption)

@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     birth_date      TEXT,
     birth_time      TEXT,
     birth_city      TEXT,
+    solar_city      TEXT,
     zodiac_sign     TEXT,
     arcana_personal INTEGER,
     arcana_year     INTEGER,
@@ -62,9 +63,9 @@ CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 """
 
-# Колонки, добавленные на Этапе 2: докатываются на существующие базы
+# Колонки, добавленные после первой версии: докатываются на существующие базы
 _MIGRATIONS = {
-    "users": {"pending_promo": "TEXT"},
+    "users": {"pending_promo": "TEXT", "solar_city": "TEXT"},
     "orders": {
         "payment_id": "TEXT",
         "payment_url": "TEXT",
@@ -164,7 +165,7 @@ class Database:
 
     async def save_profile(self, user_id: int, **fields: Any) -> None:
         allowed = {
-            "full_name", "birth_date", "birth_time", "birth_city", "zodiac_sign",
+            "full_name", "birth_date", "birth_time", "birth_city", "solar_city", "zodiac_sign",
             "arcana_personal", "arcana_year", "arcana_finance", "arcana_love", "selected_mode",
         }
         data = {k: v for k, v in fields.items() if k in allowed}

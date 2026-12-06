@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from bot.services.calculator import ARCANA, ELEMENTS, ZODIAC_EMOJI, element_of
-from bot.services.llm_service import MONTHS, REPORT_SECTIONS
-from bot.services.astro2027 import SIGN_RULER, key_transit, saturn_theme
+from bot.services.llm_service import ALL_SECTIONS, MONTHS
+from bot.services.astro2027 import HOUSE_THEMES, SIGN_RULER, key_transit, saturn_theme
+from bot.services.solar_service import SolarChart, fmt_deg, solar_table
 from bot.tariffs import TARIFF_TITLES
 
 # Эмодзи из LLM-текста в PDF не рендерятся: вырезаем.
@@ -30,6 +31,11 @@ _EMOJI_RE = re.compile(
 )
 _HEADING_PREFIX_RE = re.compile(r"^\s*(#{1,6}\s*|\d+[.)]\s*)")
 _MONTH_RE = re.compile(rf"^\s*[-•]?\s*({'|'.join(MONTHS)})\s*[:—–-]\s*(.+)$", re.IGNORECASE)
+# «5 дом (любовь и творчество): …», «5-й дом Соляра — …»
+_HOUSE_RE = re.compile(
+    r"^\s*[-•]?\s*(1[0-2]|[1-9])\s*(?:-?й)?\s+дом(?:\s+соляра)?\s*(?:\(([^)]{1,60})\))?\s*[:—–-]\s*(.+)$",
+    re.IGNORECASE,
+)
 
 ZODIAC_GLYPHS = "♈♉♊♋♌♍♎♏♐♑♒♓"
 
@@ -165,6 +171,16 @@ p {{ margin: 0 0 3mm 0; text-align: left; hyphens: auto; }}
 .code .d {{ font-size: 8.3pt; color: #5a4c46; line-height: 1.5; }}
 .code.wide {{ width: 100%; }}
 
+/* ---------- таблица Соляра ---------- */
+table.solar {{ width: 100%; border-collapse: collapse; margin: 1mm 0 4mm; page-break-inside: avoid;
+  background: rgba(255,255,255,0.62); border: 0.4pt solid #ddd1c8; }}
+table.solar td {{ padding: 2mm 3mm; border-bottom: 0.4pt solid #e6ddd6; vertical-align: top; font-size: 8.4pt; }}
+table.solar tr:last-child td {{ border-bottom: none; }}
+table.solar td.k {{ width: 30%; font-size: 6.8pt; font-weight: bold; letter-spacing: 0.8pt;
+  text-transform: uppercase; color: {COCOA}; }}
+table.solar td.v {{ width: 27%; font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 11pt; color: {INK}; }}
+table.solar td.d {{ color: #5a4c46; line-height: 1.45; }}
+
 /* ---------- навигатор и списки ---------- */
 .month {{
   margin: 0 0 2.6mm 0; padding: 2.6mm 4mm 2.4mm; background: rgba(255,255,255,0.6);
@@ -249,7 +265,7 @@ def _match_section(line: str) -> str | None:
     stripped = _HEADING_PREFIX_RE.sub("", line).strip(" :*").lower()
     if not stripped:
         return None
-    for title in REPORT_SECTIONS:
+    for title in ALL_SECTIONS:
         t = title.lower()
         if stripped == t or (is_hash and (stripped.startswith(t[:12]) or t.startswith(stripped[:12]))):
             return title
@@ -275,7 +291,7 @@ def report_text_to_html(text: str) -> str:
         if section:
             flush_tips()
             section_index += 1
-            title = section if section in REPORT_SECTIONS else _HEADING_PREFIX_RE.sub("", line).strip()
+            title = section if section in ALL_SECTIONS else _HEADING_PREFIX_RE.sub("", line).strip()
             html.append(_head(f"Глава {section_index}", title.capitalize() if title.islower() else title))
             continue
         m = _MONTH_RE.match(line)
@@ -284,6 +300,16 @@ def report_text_to_html(text: str) -> str:
             html.append(
                 f'<div class="month"><div class="m">{escape(m.group(1).capitalize())}</div>'
                 f"<p>{escape(m.group(2).strip())}</p></div>"
+            )
+            continue
+        h = _HOUSE_RE.match(line)
+        if h:
+            flush_tips()
+            num = int(h.group(1))
+            theme = (h.group(2) or HOUSE_THEMES.get(num, "")).strip()
+            html.append(
+                f'<div class="month"><div class="m">{num} дом Соляра · {escape(theme)}</div>'
+                f"<p>{escape(h.group(3).strip())}</p></div>"
             )
             continue
         if line[:2] in ("- ", "• ", "* ", "– ", "— "):
@@ -324,9 +350,18 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
     if profile.get("birth_city"):
         meta.append(escape(profile["birth_city"]).upper())
     mode = {"matrix_2027": "matrix", "astro_2027": "astro"}.get(tariff, "combo")
+    chart = profile.get("solar") if mode != "matrix" else None
+    chart = chart if isinstance(chart, SolarChart) else None
     sign_line = (f"{zodiac_symbol} {escape(sign).upper()} · СТИХИЯ {escape(element).upper()}"
                  if sign and mode != "matrix" else "")
-    if mode == "astro":
+    if chart:
+        sign_line += f"<br>СОЛЯР {escape(chart.moment_short()).upper()}"
+        if chart.precise and chart.asc is not None:
+            sign_line += f" · ASC {escape(fmt_deg(chart.asc)).upper()}"
+    if mode == "astro" and chart:
+        badge = (f'<div class="arc-num"><div class="n">{chart.focus_house}</div><div class="l">ГЛАВНЫЙ ДОМ ГОДА</div>'
+                 f'<div class="a">{escape(HOUSE_THEMES[chart.focus_house])}</div></div>')
+    elif mode == "astro":
         badge = (f'<div class="arc-num"><div class="n">{zodiac_symbol}</div><div class="l">ЗНАК ЗОДИАКА</div>'
                  f'<div class="a">{escape(sign)} · {escape(SIGN_RULER.get(sign, ""))}</div></div>')
     else:
@@ -357,9 +392,25 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
                      " · ".join(x for x in (profile.get("birth_time") or "время не указано",
                                             profile.get("birth_city") or "") if x),
                      "Уточняют асцендент и дома гороскопа.") + "</tr>",
-        "<tr>" + _code_cell("Ключевой транзит 2027", "Юпитер · Сатурн", f"{key_transit(sign)}. {saturn_theme(sign)}.",
-                            wide=True) + "</tr>",
+        "<tr>" + (
+            _code_cell("Соляр 2027 · главный дом года",
+                       f"{chart.focus_label}",
+                       f"{HOUSE_THEMES[chart.focus_house]}. Включение Соляра: {chart.moment_text()}.", wide=True)
+            if chart else
+            _code_cell("Ключевой транзит 2027", "Юпитер · Сатурн", f"{key_transit(sign)}. {saturn_theme(sign)}.",
+                       wide=True)
+        ) + "</tr>",
     ]
+    solar_block = ""
+    if chart:
+        trs = "".join(f'<tr><td class="k">{escape(k)}</td><td class="v">{escape(v)}</td><td class="d">{escape(d)}</td></tr>'
+                      for k, v, d in solar_table(chart))
+        caption = ("Карта построена на точный момент возвращения Солнца в натальный градус."
+                   if chart.precise else
+                   "Солярная космограмма: без точного времени или города рождения дома отсчитываются от знака "
+                   "Солнца, Асцендент не определяется.")
+        solar_block = (f'<h3>Соляр 2027: ключевые показатели</h3><table class="solar">{trs}</table>'
+                       f'<p class="note" style="margin-top:0">{escape(caption)}</p>')
     rows = [
         "<tr>"
         + _code_cell("Личный аркан", f"{profile['arcana_personal']} · {ARCANA[profile['arcana_personal']]['name']}",
@@ -373,7 +424,13 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
                      ARCANA[profile["arcana_love"]]["meaning"])
         + "</tr>",
     ]
-    if mode == "astro":
+    if mode == "astro" and chart:
+        rows = astro_rows
+        how = ("Соляр — карта момента, когда Солнце возвращается в точку твоего рождения: она описывает весь "
+               "личный год. Асцендент Соляра задаёт тон года, дома показывают сферы жизни, планеты в них — "
+               "события, а транзиты 2027 по домам Соляра подсказывают, когда и где действовать.")
+        note = "Астрономический расчёт Соляра по эфемеридам NASA/JPL (DE440), тропический зодиак."
+    elif mode == "astro":
         rows = astro_rows
         how = ("Солнечный знак и стихия описывают твою природу, планета-управитель — источник силы, "
                "а транзиты Юпитера и Сатурна, затмения и ретроградные периоды показывают, когда и где действовать.")
@@ -384,15 +441,17 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
         note = "Расчёт по системе 22 старших арканов: числа больше 22 сводятся к сумме цифр."
     else:
         rows = astro_rows + rows
-        how = ("Сначала астрологический вектор: знак, стихия и транзиты 2027 года. Затем арканы Матрицы судьбы: "
-               "тема года, деньги и отношения. Там, где системы совпадают, главные события года.")
-        note = "Астрология по солнечному знаку и транзитам 2027; Матрица по 22 старшим арканам."
+        how = ("Сначала астрологический вектор: знак, стихия, Соляр и транзиты 2027 года. Затем арканы Матрицы "
+               "судьбы: тема года, деньги и отношения. Там, где системы совпадают, главные события года.")
+        note = ("Астрология по Соляру 2027 и транзитам года; Матрица по 22 старшим арканам." if chart else
+                "Астрология по солнечному знаку и транзитам 2027; Матрица по 22 старшим арканам.")
     codes = f"""
 <section>
   {_head("Карта года", "Твои коды 2027", newpage=False)}
   <p class="lead">Опорные точки твоего года. Возвращайся к этой странице,
   когда нужно быстро вспомнить свой курс.</p>
   <table class="codes">{''.join(rows)}</table>
+  {solar_block}
   <h3>Как читать гайд</h3>
   <p>Этот прогноз составлен лично для тебя, {escape(name)}. Он не предсказывает судьбу,
   а показывает энергии и возможности 2027 года, на которые стоит опираться. {how}</p>

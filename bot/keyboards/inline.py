@@ -30,6 +30,10 @@ def unknown_time() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[_btn("🕰 Не знаю точное время", "time:unknown")]])
 
 
+def solar_city() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[_btn("📍 В том же городе, где родился(ась)", "solar:same")]])
+
+
 def modes(free_used: set[str] | None = None) -> InlineKeyboardMarkup:
     free_used = free_used or set()
     rows = []
@@ -54,6 +58,8 @@ def purchase(mode: str) -> InlineKeyboardMarkup:
             _btn(f"🔮 Только Матрица — {s.price_single} ₽", "buy:matrix_2027"),
             _btn(f"🌌 Только Астро — {s.price_single} ₽", "buy:astro_2027"),
         )
+    if mode in ("astro", "combo"):
+        kb.row(_btn("📍 Изменить город Соляра 2027", "solar:change"))
     kb.row(_btn("🔄 Другое направление", "nav:modes"), _btn("📝 Изменить данные", "nav:edit"))
     return kb.as_markup()
 

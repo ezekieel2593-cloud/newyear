@@ -5,3 +5,8 @@ python-dotenv>=1.0
 pydantic>=2.7,<3
 weasyprint>=62
 yookassa>=3.0
+# Соляр 2027: эфемериды NASA/JPL DE440 (ядро kerykeion, офлайн), геокодинг и часовые пояса
+libephemeris>=4.1,<5
+geopy>=2.4,<3
+timezonefinder>=6.5
+tzdata>=2024.1
