@@ -1,6 +1,7 @@
 """Конфигурация бота: читает переменные окружения (.env) и валидирует их через pydantic."""
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 
@@ -31,6 +32,10 @@ class Settings(BaseModel):
     db_path: str = "data/bot.db"
     pdf_dir: str = "data/pdfs"
 
+    # Бесплатный доступ (VIP / тестировщики): юзернеймы без @ в нижнем регистре и числовые ID
+    vip_usernames: frozenset[str] = frozenset({"adelin_a3"})
+    vip_user_ids: frozenset[int] = frozenset()
+
     @field_validator("llm_base_url")
     @classmethod
     def _strip_slash(cls, v: str) -> str:
@@ -49,6 +54,15 @@ class Settings(BaseModel):
     def yookassa_enabled(self) -> bool:
         return bool(self.yookassa_shop_id and self.yookassa_secret_key)
 
+    def is_admin(self, user_id: int) -> bool:
+        return bool(self.admin_id) and user_id == self.admin_id
+
+    def is_free_access(self, user_id: int, username: str | None) -> bool:
+        """True для ADMIN_ID, пользователей из VIP_USER_IDS и юзернеймов из VIP_USERNAMES."""
+        if self.is_admin(user_id) or user_id in self.vip_user_ids:
+            return True
+        return bool(username) and username.lstrip("@").lower() in self.vip_usernames
+
 
 def _env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
@@ -56,6 +70,26 @@ def _env(name: str, default: str = "") -> str:
 
 def _int(name: str, default: int) -> int:
     return int(_env(name, str(default)) or default)
+
+
+def _csv(name: str, default: str = "") -> list[str]:
+    """Список из строки через запятую; пробелы и пустые элементы отбрасываются."""
+    raw = os.getenv(name)
+    return [p.strip() for p in (default if raw is None else raw).split(",") if p.strip()]
+
+
+def _vip_usernames() -> frozenset[str]:
+    return frozenset(u.lstrip("@").lower() for u in _csv("VIP_USERNAMES", "Adelin_a3"))
+
+
+def _vip_ids() -> frozenset[int]:
+    ids = set()
+    for p in _csv("VIP_USER_IDS"):
+        try:
+            ids.add(int(p))
+        except ValueError:
+            logging.getLogger(__name__).warning("VIP_USER_IDS: пропущено нечисловое значение %r", p)
+    return frozenset(ids)
 
 
 @lru_cache
@@ -76,4 +110,6 @@ def get_settings() -> Settings:
         price_gift=_int("PRICE_GIFT", 590),
         db_path=_env("DB_PATH", "data/bot.db"),
         pdf_dir=_env("PDF_DIR", "data/pdfs"),
+        vip_usernames=_vip_usernames(),
+        vip_user_ids=_vip_ids(),
     )

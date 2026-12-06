@@ -24,6 +24,8 @@ router = Router(name="payment")
 
 ADMIN_TEST_MARK = "admin_test"
 ADMIN_TEST_MESSAGE = "🛠 Режим админа: оплата пропущена, собираю ваш PDF-гайд на 2027 год..."
+VIP_TEST_MARK = "vip_test"
+VIP_TEST_MESSAGE = "💎 VIP-доступ: оплата не требуется, собираю ваш PDF-гайд на 2027 год (30–60 секунд)..."
 
 
 async def _create_checkout(
@@ -35,14 +37,19 @@ async def _create_checkout(
     delivery: Delivery,
     friend_name: str | None = None,
     friend_birth_date: str | None = None,
+    username: str | None = None,
 ) -> None:
-    """Создаёт заказ и платёж ЮKassa, отправляет экран оплаты. Для админа: тестовая выдача без оплаты."""
-    if user_id == get_settings().admin_id:
-        # Тестовый режим: без ЮKassa. Пометка admin_test в payment_id, сумма 0, чтобы не искажать выручку.
+    """Создаёт заказ и платёж ЮKassa, отправляет экран оплаты.
+    Для админа и VIP (is_free_access): выдача без оплаты."""
+    settings = get_settings()
+    if settings.is_free_access(user_id, username):
+        # Без ЮKassa. Пометка admin_test / vip_test в payment_id, сумма 0, чтобы не искажать выручку.
+        is_admin = settings.is_admin(user_id)
         order_id = await db.create_order(user_id, tariff, 0, status="paid", friend_name=friend_name,
                                          friend_birth_date=friend_birth_date)
-        await db.set_payment(order_id, ADMIN_TEST_MARK, "")
-        await message.answer(ADMIN_TEST_MESSAGE)
+        await db.set_payment(order_id, ADMIN_TEST_MARK if is_admin else VIP_TEST_MARK, "")
+        await message.answer(ADMIN_TEST_MESSAGE if is_admin else VIP_TEST_MESSAGE)
+        log.info("Free access order %s: user=%s @%s tariff=%s", order_id, user_id, username, tariff)
         delivery.spawn(delivery.deliver_safe(message.bot, order_id))
         return
 
@@ -118,7 +125,7 @@ async def buy(call: CallbackQuery, state: FSMContext, db: Database, payments: Pa
         )
         return
 
-    await _create_checkout(call.message, u.id, tariff, db, payments, delivery)
+    await _create_checkout(call.message, u.id, tariff, db, payments, delivery, username=u.username)
 
 
 # ---------------- данные подруги (duo) ----------------
@@ -148,7 +155,8 @@ async def duo_date(message: Message, state: FSMContext, db: Database, payments: 
     data = await state.get_data()
     await state.clear()
     await _create_checkout(message, message.from_user.id, "duo_2027", db, payments, delivery,
-                           friend_name=data["friend_name"], friend_birth_date=d.strftime("%d.%m.%Y"))
+                           friend_name=data["friend_name"], friend_birth_date=d.strftime("%d.%m.%Y"),
+                           username=message.from_user.username)
 
 
 # ---------------- получатель сертификата (gift) ----------------
@@ -160,7 +168,8 @@ async def gift_name(message: Message, state: FSMContext, db: Database, payments:
         await message.answer("Напиши, пожалуйста, имя получателя (до 50 символов) 🙂")
         return
     await state.clear()
-    await _create_checkout(message, message.from_user.id, "gift_2027", db, payments, delivery, friend_name=name)
+    await _create_checkout(message, message.from_user.id, "gift_2027", db, payments, delivery, friend_name=name,
+                           username=message.from_user.username)
 
 
 @router.message(DuoFriend.name)
