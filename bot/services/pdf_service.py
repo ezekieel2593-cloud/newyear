@@ -1,11 +1,15 @@
 """Рендер персональных PDF-гайдов и подарочных сертификатов через WeasyPrint.
 
+Стиль: светлый мрамор, жемчужные сферы, тёплые коричнево-пудровые тона,
+тонкий антиквенный шрифт заголовков, разреженные капительные подписи.
+
 WeasyPrint импортируется лениво: на Windows без GTK бот всё равно запустится,
 а PDF будет работать в Docker-образе, где установлены системные библиотеки.
 """
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import re
 import zlib
@@ -18,125 +22,157 @@ from bot.services.calculator import ARCANA, ELEMENTS, ZODIAC_EMOJI, element_of
 from bot.services.llm_service import MONTHS, REPORT_SECTIONS
 from bot.tariffs import TARIFF_TITLES
 
-# Эмодзи из LLM-текста в PDF не рендерятся (в DejaVu их нет): вырезаем.
+# Эмодзи из LLM-текста в PDF не рендерятся: вырезаем.
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\U00002700-\U000027BF\U00002B00-\U00002BFF\uFE0F\u200D\u20E3]"
 )
 _HEADING_PREFIX_RE = re.compile(r"^\s*(#{1,6}\s*|\d+[.)]\s*)")
 _MONTH_RE = re.compile(rf"^\s*[-•]?\s*({'|'.join(MONTHS)})\s*[:—–-]\s*(.+)$", re.IGNORECASE)
 
-CSS = """
-@page {
-  size: A4;
-  margin: 20mm 18mm 22mm 18mm;
-  background: linear-gradient(180deg, #0a0e24 0%, #141a40 55%, #0c1029 100%);
-  @bottom-center {
-    content: "Код 2027  ·  " counter(page);
-    color: #b8975a; font-family: "DejaVu Sans", sans-serif; font-size: 8.5pt; letter-spacing: 1pt;
-  }
-}
-@page cover { margin: 0; @bottom-center { content: none; } }
+ZODIAC_GLYPHS = "♈♉♊♋♌♍♎♏♐♑♒♓"
 
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; }
-body {
+# Палитра
+INK = "#3b302c"       # основной текст
+COCOA = "#5e4237"     # подписи, капитель
+TAUPE = "#b7a59a"     # линии
+PEARL = "#f7f3ef"     # фон
+
+CSS = f"""
+@page {{
+  size: A4;
+  margin: 24mm 20mm 22mm 20mm;
+  background: linear-gradient(160deg, #fbf9f6 0%, #f3eee9 45%, #f8f5f1 70%, #ece5df 100%);
+  @top-left {{
+    content: "КОД 2027  /  ПЕРСОНАЛЬНЫЙ ГАЙД";
+    font-family: "DejaVu Sans", sans-serif; font-size: 6.5pt; letter-spacing: 1.2pt; color: {COCOA};
+    vertical-align: bottom; padding-bottom: 2mm; border-bottom: 0.4pt solid {TAUPE}; width: 170mm;
+  }}
+  @bottom-center {{
+    content: "— " counter(page) " —";
+    font-family: "DejaVu Sans", sans-serif; font-size: 7.5pt; color: {COCOA}; letter-spacing: 1pt;
+  }}
+}}
+@page cover {{ margin: 0; @top-left {{ content: none; border: none; }} @bottom-center {{ content: none; }} }}
+
+* {{ box-sizing: border-box; }}
+html, body {{ margin: 0; padding: 0; }}
+body {{
   font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
-  color: #ebe6f3; font-size: 10.5pt; line-height: 1.6;
-}
-.serif { font-family: "DejaVu Serif", Georgia, serif; }
+  color: {INK}; font-size: 9.8pt; line-height: 1.62;
+}}
+.serif, h1, h2, .title, .name, .who {{
+  font-family: "EB Garamond", "Cormorant Garamond", "DejaVu Serif", Georgia, serif; font-weight: normal;
+}}
+
+/* ---------- мраморный декор: прожилки и жемчуг ---------- */
+.decor {{ position: fixed; top: -24mm; left: -20mm; width: 210mm; height: 297mm; z-index: -1; }}
+.vein {{ position: absolute; height: 0.35mm; background: #cfc6c0; transform-origin: 0 0; }}
+.pearl {{
+  position: absolute; border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffffff 0%, #f6f2ee 30%, #e4dcd5 68%, #cfc4bb 100%);
+}}
+.glow {{
+  position: absolute; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0) 70%);
+}}
 
 /* ---------- обложка ---------- */
-.cover {
+.cover {{
   page: cover; position: relative; width: 210mm; height: 297mm; overflow: hidden;
-  padding: 34mm 22mm 0 22mm; text-align: center;
-  background: radial-gradient(circle at 50% 32%, #34397a 0%, #1a1f4d 38%, #0b0e25 75%, #06081a 100%);
+  background: linear-gradient(165deg, #fdfcfa 0%, #f2ede8 50%, #e7e0da 100%);
   page-break-after: always;
-}
-.star { position: absolute; border-radius: 50%; background: #fdf8ec; z-index: 0; }
-/* текст всегда поверх звёзд */
-.cover > div, .cert > div { position: relative; z-index: 1; }
-.cover > .star, .cert > .star { position: absolute; z-index: 0; }
-.cover > .cover-foot { position: absolute; }
-.cert > .frame, .cert > .frame2 { position: absolute; z-index: 0; }
-.halo {
-  width: 92mm; height: 92mm; margin: 10mm auto 8mm auto; border-radius: 50%;
-  border: 1.2pt solid #d8b86a;
-  background: radial-gradient(circle, rgba(255,247,226,0.30) 0%, rgba(216,184,106,0.12) 45%, rgba(10,14,36,0) 70%);
-  padding-top: 18mm;
-}
-.halo .num { font-family: "DejaVu Serif", serif; font-size: 58pt; color: #f3d98f; line-height: 1; }
-.halo .arc { font-size: 13pt; color: #f6efe0; margin-top: 3mm; letter-spacing: 1pt; }
-.halo .lbl { font-size: 8pt; color: #b8975a; letter-spacing: 2pt; text-transform: uppercase; margin-top: 2mm; }
-.brand { font-size: 9pt; letter-spacing: 5pt; color: #d8b86a; text-transform: uppercase; }
-.title { font-family: "DejaVu Serif", serif; font-size: 30pt; color: #f7e7b4; margin: 6mm 0 2mm; letter-spacing: 1pt; }
-.subtitle { font-size: 11pt; color: #cfc7e6; letter-spacing: 1pt; }
-.name { font-family: "DejaVu Serif", serif; font-size: 24pt; color: #ffffff; margin-top: 4mm; }
-.meta { font-size: 10pt; color: #cfc7e6; margin-top: 3mm; line-height: 1.8; }
-.meta b { color: #f3d98f; font-weight: normal; }
-.cover-foot { position: absolute; bottom: 16mm; left: 0; right: 0; font-size: 8.5pt; color: #8f87b3; letter-spacing: 2pt; }
-.divider { width: 40mm; height: 0.8pt; background: #d8b86a; margin: 6mm auto; }
+}}
+.cover > div {{ position: absolute; }}
+.cover-top {{
+  top: 12mm; left: 14mm; right: 14mm; padding-bottom: 2mm; border-bottom: 0.4pt solid {TAUPE};
+  font-size: 6.5pt; letter-spacing: 1.2pt; color: {COCOA};
+}}
+.shelf {{
+  left: 0; right: 0; bottom: 0; height: 70mm;
+  background: linear-gradient(180deg, #f4f0ec 0%, #e9e2dc 100%); border-top: 0.6pt solid #ddd3cb;
+}}
+.arch {{
+  left: 14mm; top: 40mm; width: 82mm; height: 150mm; border-radius: 41mm 41mm 0 0;
+  background: linear-gradient(180deg, #ffffff 0%, #f1ebe6 100%); border: 0.5pt solid #e1d7cf;
+}}
+.wheel {{ left: 20mm; top: 62mm; width: 70mm; height: 70mm; border-radius: 50%; border: 0.5pt solid {TAUPE}; }}
+.wheel-in {{ left: 31mm; top: 73mm; width: 48mm; height: 48mm; border-radius: 50%; border: 0.4pt solid #cdbfb5; }}
+.wheel-core {{ left: 43mm; top: 85mm; width: 24mm; height: 24mm; border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffffff 0%, #f3eee9 40%, #d9cfc6 100%); }}
+.glyph {{ width: 8mm; text-align: center; font-family: "DejaVu Sans", sans-serif; font-size: 10pt; color: #9b867a; }}
+.arc-num {{ left: 14mm; width: 82mm; top: 140mm; text-align: center; }}
+.arc-num .n {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 40pt; color: {COCOA}; line-height: 1; }}
+.arc-num .l {{ font-size: 6.5pt; letter-spacing: 1.6pt; color: {COCOA}; margin-top: 2mm; }}
+.arc-num .a {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 13pt; color: {INK}; margin-top: 1mm; }}
+.cover-text {{ left: 104mm; right: 14mm; top: 70mm; text-align: center; }}
+.title {{ font-size: 40pt; line-height: 1.02; color: {INK}; letter-spacing: 0.5pt; }}
+.subtitle {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 12pt; letter-spacing: 1.5pt;
+  color: {COCOA}; margin-top: 4mm; text-transform: lowercase; }}
+.rule {{ width: 46mm; height: 0.4pt; background: {TAUPE}; margin: 6mm auto; }}
+.tags {{ font-size: 6.8pt; letter-spacing: 1.6pt; color: {COCOA}; line-height: 2; }}
+.name {{ font-size: 22pt; color: {INK}; margin-top: 9mm; }}
+.meta {{ font-size: 7.6pt; color: {COCOA}; margin-top: 3mm; line-height: 1.9; }}
+.cover-foot {{ left: 0; right: 0; bottom: 12mm; text-align: center; font-size: 6.5pt; letter-spacing: 1.6pt; color: {COCOA}; }}
 
-/* ---------- контент ---------- */
-h1 {
-  font-family: "DejaVu Serif", serif; font-weight: normal; font-size: 22pt; color: #f3d98f;
-  margin: 0 0 6mm 0; letter-spacing: 0.5pt;
-}
-h2 {
-  font-family: "DejaVu Serif", serif; font-weight: normal; font-size: 16pt; color: #f3d98f;
-  margin: 9mm 0 4mm 0; padding-bottom: 2mm; border-bottom: 0.8pt solid rgba(216,184,106,0.55);
-  page-break-after: avoid;
-}
-h2 .mark { color: #d8b86a; font-size: 12pt; }
-h2.newpage { page-break-before: always; margin-top: 0; }
-p { margin: 0 0 3.2mm 0; text-align: justify; hyphens: auto; }
-.lead { color: #cfc7e6; font-size: 10pt; }
+/* ---------- заголовки разделов ---------- */
+.head {{ text-align: center; margin: 2mm 0 8mm 0; page-break-after: avoid; }}
+.head.newpage {{ page-break-before: always; }}
+.kicker {{ font-size: 7.4pt; font-weight: bold; letter-spacing: 1pt; color: {COCOA}; text-transform: uppercase; }}
+h1, h2 {{ font-size: 27pt; line-height: 1.1; color: {INK}; margin: 0.5mm 0 0 0; }}
+.orn {{ margin-top: 5mm; font-size: 9pt; color: #a58e80; }}
+.orn span {{ display: inline-block; width: 26mm; height: 0.4pt; background: {TAUPE}; vertical-align: middle; margin: 0 4mm; }}
 
-.codes { width: 100%; border-collapse: separate; border-spacing: 4mm; margin: 0 -4mm; }
-.code {
-  width: 50%; vertical-align: top; padding: 5mm 5mm 4mm; border-radius: 4mm;
-  border: 0.8pt solid rgba(216,184,106,0.6);
-  background: linear-gradient(160deg, rgba(255,247,226,0.10) 0%, rgba(255,247,226,0.02) 100%);
-}
-.code .k { font-size: 8pt; letter-spacing: 1.5pt; text-transform: uppercase; color: #b8975a; }
-.code .v { font-family: "DejaVu Serif", serif; font-size: 17pt; color: #fff4d6; margin: 1.5mm 0; }
-.code .d { font-size: 9pt; color: #cfc7e6; line-height: 1.45; }
-.code.wide { width: 100%; }
+h3 {{ font-size: 7.8pt; font-weight: bold; letter-spacing: 0.6pt; color: {COCOA}; text-transform: uppercase;
+  margin: 6mm 0 2.5mm 0; page-break-after: avoid; }}
+p {{ margin: 0 0 3mm 0; text-align: left; hyphens: auto; }}
+.lead {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 12.5pt; color: {COCOA};
+  text-align: center; margin: 0 8mm 7mm; line-height: 1.45; }}
 
-.month {
-  margin: 0 0 3mm 0; padding: 3mm 4mm; border-left: 2pt solid #d8b86a; border-radius: 1.5mm;
-  background: rgba(255,247,226,0.05); page-break-inside: avoid;
-}
-.month .m { font-family: "DejaVu Serif", serif; color: #f3d98f; font-size: 11.5pt; }
-.month p { margin: 1mm 0 0 0; }
-ul.tips { margin: 0 0 4mm 0; padding-left: 0; list-style: none; }
-ul.tips li { margin: 0 0 2.5mm 0; padding-left: 6mm; position: relative; }
-ul.tips li:before { content: "✦"; color: #d8b86a; position: absolute; left: 0; }
-.note { margin-top: 8mm; font-size: 8.5pt; color: #8f87b3; text-align: center; }
+/* ---------- карточки кодов ---------- */
+.codes {{ width: 100%; border-collapse: separate; border-spacing: 3.5mm; margin: 0 -3.5mm; }}
+.code {{
+  width: 50%; vertical-align: top; padding: 5mm 5mm 4mm; text-align: center;
+  background: rgba(255,255,255,0.62); border: 0.4pt solid #ddd1c8;
+}}
+.code .k {{ font-size: 6.6pt; font-weight: bold; letter-spacing: 1.2pt; text-transform: uppercase; color: {COCOA}; }}
+.code .v {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 17pt; color: {INK}; margin: 2mm 0 1mm; }}
+.code .s {{ width: 14mm; height: 0.4pt; background: {TAUPE}; margin: 2mm auto; }}
+.code .d {{ font-size: 8.3pt; color: #5a4c46; line-height: 1.5; }}
+.code.wide {{ width: 100%; }}
+
+/* ---------- навигатор и списки ---------- */
+.month {{
+  margin: 0 0 2.6mm 0; padding: 2.6mm 4mm 2.4mm; background: rgba(255,255,255,0.6);
+  border-left: 0.8pt solid #a58e80; page-break-inside: avoid;
+}}
+.month .m {{ font-size: 7.4pt; font-weight: bold; letter-spacing: 1pt; text-transform: uppercase; color: {COCOA}; }}
+.month p {{ margin: 0.8mm 0 0 0; font-size: 9.2pt; }}
+ul.tips {{ margin: 0 0 4mm 0; padding-left: 0; list-style: none; }}
+ul.tips li {{ margin: 0 0 2.2mm 0; padding-left: 5mm; position: relative; }}
+ul.tips li:before {{ content: "•"; color: {COCOA}; position: absolute; left: 0.5mm; }}
+.note {{ margin-top: 8mm; font-size: 7.4pt; color: #8a776d; text-align: center; }}
 
 /* ---------- сертификат ---------- */
-.cert {
+.cert {{
   page: cover; position: relative; width: 210mm; height: 297mm; overflow: hidden; text-align: center;
-  padding: 26mm 20mm 0;
-  background: radial-gradient(circle at 50% 40%, #2f3474 0%, #171c48 45%, #07091d 100%);
-}
-.frame {
-  position: absolute; top: 10mm; left: 10mm; right: 10mm; bottom: 10mm;
-  border: 1pt solid #d8b86a; border-radius: 4mm;
-}
-.frame2 {
-  position: absolute; top: 13mm; left: 13mm; right: 13mm; bottom: 13mm;
-  border: 0.5pt solid rgba(216,184,106,0.5); border-radius: 3mm;
-}
-.cert .for { font-size: 11pt; color: #cfc7e6; margin-top: 10mm; letter-spacing: 2pt; text-transform: uppercase; }
-.cert .who { font-family: "DejaVu Serif", serif; font-size: 30pt; color: #ffffff; margin: 3mm 0; }
-.cert .what { font-size: 12pt; color: #f6efe0; margin: 8mm 12mm 0; line-height: 1.6; }
-.promo {
-  display: inline-block; margin: 12mm auto 4mm; padding: 5mm 12mm; border-radius: 3mm;
-  border: 1.2pt dashed #f3d98f; background: rgba(255,247,226,0.08);
-  font-family: "DejaVu Sans Mono", monospace; font-size: 24pt; color: #f7e7b4; letter-spacing: 3pt;
-}
-.how { font-size: 10pt; color: #cfc7e6; margin: 6mm 16mm 0; line-height: 1.7; }
-.how b { color: #f3d98f; font-weight: normal; }
+  background: linear-gradient(165deg, #fdfcfa 0%, #f2ede8 55%, #e7e0da 100%);
+}}
+.cert > div {{ position: absolute; }}
+.frame {{ top: 12mm; left: 12mm; right: 12mm; bottom: 12mm; border: 0.5pt solid {TAUPE}; }}
+.frame2 {{ top: 15mm; left: 15mm; right: 15mm; bottom: 15mm; border: 0.3pt solid #d8ccc3; }}
+.cert-body {{ top: 34mm; left: 24mm; right: 24mm; }}
+.cert .for {{ font-size: 7.4pt; font-weight: bold; color: {COCOA}; margin-top: 10mm; letter-spacing: 1.6pt; text-transform: uppercase; }}
+.cert .who {{ font-size: 34pt; color: {INK}; margin: 2mm 0; }}
+.cert .from {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 12pt; color: {COCOA}; }}
+.cert .what {{ font-size: 9.6pt; color: {INK}; margin: 9mm 10mm 0; line-height: 1.75; }}
+.cert .what b {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 13pt; font-weight: normal; color: {COCOA}; }}
+.promo {{
+  display: inline-block; margin: 11mm auto 4mm; padding: 4.5mm 11mm;
+  border: 0.6pt solid #a58e80; background: rgba(255,255,255,0.7);
+  font-family: "DejaVu Sans Mono", monospace; font-size: 20pt; color: {INK}; letter-spacing: 3pt;
+}}
+.how {{ font-size: 8.4pt; color: #5a4c46; margin: 6mm 12mm 0; line-height: 1.8; }}
+.how b {{ color: {COCOA}; }}
 """
 
 
@@ -145,17 +181,41 @@ def _clean(text: str) -> str:
     return text.replace("**", "").replace("__", "").strip()
 
 
-def _stars(seed: int, count: int = 70) -> str:
+def _decor(seed: int, fixed: bool = True) -> str:
+    """Мраморные прожилки, мягкие блики и жемчужные сферы (координаты страницы A4 в мм)."""
     rnd = random.Random(seed)
-    out = []
-    for _ in range(count):
-        size = rnd.choice([0.6, 0.8, 0.8, 1.0, 1.2, 1.6, 2.2])
-        opacity = rnd.uniform(0.35, 0.95)
-        out.append(
-            f'<div class="star" style="left:{rnd.uniform(2, 206):.1f}mm;top:{rnd.uniform(2, 293):.1f}mm;'
-            f'width:{size}mm;height:{size}mm;opacity:{opacity:.2f}"></div>'
+    parts: list[str] = []
+    for _ in range(9):
+        x, y = rnd.uniform(-20, 200), rnd.uniform(-10, 280)
+        parts.append(
+            f'<div class="vein" style="left:{x:.1f}mm;top:{y:.1f}mm;width:{rnd.uniform(40, 120):.0f}mm;'
+            f'transform:rotate({rnd.uniform(15, 55):.0f}deg);opacity:{rnd.uniform(0.25, 0.55):.2f}"></div>'
         )
+    parts.append('<div class="glow" style="left:120mm;top:-30mm;width:140mm;height:140mm"></div>')
+    for left, top, size in [(168, 248, 30), (150, 268, 16), (186, 270, 20)]:
+        parts.append(f'<div class="pearl" style="left:{left}mm;top:{top}mm;width:{size}mm;height:{size}mm;opacity:0.75"></div>')
+    cls = "decor" if fixed else "decor-static"
+    style = "" if fixed else ' style="position:absolute;top:0;left:0;width:210mm;height:297mm"'
+    return f'<div class="{cls}"{style}>{"".join(parts)}</div>'
+
+
+def _wheel() -> str:
+    """Зодиакальный круг в арке обложки."""
+    cx, cy, r = 55.0, 97.0, 29.5  # центр круга и радиус размещения знаков, мм
+    out = ['<div class="wheel"></div>', '<div class="wheel-in"></div>', '<div class="wheel-core"></div>']
+    for i, g in enumerate(ZODIAC_GLYPHS):
+        a = math.radians(i * 30 - 90)
+        x, y = cx + r * math.cos(a) - 4, cy + r * math.sin(a) - 2.6
+        out.append(f'<div class="glyph" style="left:{x:.1f}mm;top:{y:.1f}mm">{g}\ufe0e</div>')
     return "".join(out)
+
+
+def _head(kicker: str, title: str, newpage: bool = True, mark: str = "✦") -> str:
+    cls = "head newpage" if newpage else "head"
+    return (
+        f'<div class="{cls}"><div class="kicker">{escape(kicker)}</div><h2>{escape(title)}</h2>'
+        f'<div class="orn"><span></span>{mark}<span></span></div></div>'
+    )
 
 
 def _match_section(line: str) -> str | None:
@@ -172,7 +232,7 @@ def _match_section(line: str) -> str | None:
 
 
 def report_text_to_html(text: str) -> str:
-    """Превращает текст отчёта (заголовки «## …») в HTML с оформлением месяцев и списков."""
+    """Превращает текст отчёта (заголовки «## …») в HTML: каждый раздел с новой страницы."""
     html: list[str] = []
     tips: list[str] = []
 
@@ -189,11 +249,9 @@ def report_text_to_html(text: str) -> str:
         section = _match_section(line)
         if section:
             flush_tips()
-            # Навигатор и советы начинаем с новой страницы
-            cls = ' class="newpage"' if section in (REPORT_SECTIONS[4], REPORT_SECTIONS[5]) else ""
-            title = section if section in REPORT_SECTIONS else _HEADING_PREFIX_RE.sub("", line).strip()
-            html.append(f'<h2{cls}><span class="mark">✦</span> {escape(title)}</h2>')
             section_index += 1
+            title = section if section in REPORT_SECTIONS else _HEADING_PREFIX_RE.sub("", line).strip()
+            html.append(_head(f"Глава {section_index}", title.capitalize() if title.islower() else title))
             continue
         m = _MONTH_RE.match(line)
         if m:
@@ -207,6 +265,10 @@ def report_text_to_html(text: str) -> str:
             tips.append(escape(line[2:].strip()))
             continue
         flush_tips()
+        # Короткая строка с двоеточием на конце: подзаголовок капителью
+        if len(line) <= 60 and line.endswith(":"):
+            html.append(f"<h3>{escape(line.rstrip(':'))}</h3>")
+            continue
         html.append(f"<p>{escape(line)}</p>")
     flush_tips()
     return "\n".join(html)
@@ -217,7 +279,7 @@ def _code_cell(label: str, value: str, desc: str, wide: bool = False) -> str:
     colspan = ' colspan="2"' if wide else ""
     return (
         f'<td class="{cls}"{colspan}><div class="k">{escape(label)}</div>'
-        f'<div class="v">{escape(value)}</div><div class="d">{escape(desc)}</div></td>'
+        f'<div class="v">{escape(value)}</div><div class="s"></div><div class="d">{escape(desc)}</div></td>'
     )
 
 
@@ -229,27 +291,32 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
     year = ARCANA[yn]
     zodiac_symbol = ZODIAC_EMOJI.get(sign, "")
     title = TARIFF_TITLES.get(tariff, "Прогноз 2027") if tariff != "duo_2027" else TARIFF_TITLES["combo_2027"]
+    seed = zlib.crc32(name.encode())
 
-    meta = [f"Дата рождения: <b>{escape(profile.get('birth_date') or '')}</b>"]
-    meta.append(f"Время: <b>{escape(profile.get('birth_time') or 'не указано')}</b>")
+    meta = [f"ДАТА РОЖДЕНИЯ {escape(profile.get('birth_date') or '')}"]
+    if profile.get("birth_time"):
+        meta.append(f"ВРЕМЯ {escape(profile['birth_time'])}")
     if profile.get("birth_city"):
-        meta.append(f"Город: <b>{escape(profile['birth_city'])}</b>")
-    sign_line = f"Знак: <b>{zodiac_symbol} {escape(sign)}</b> · стихия <b>{escape(element)}</b>" if sign else ""
+        meta.append(escape(profile["birth_city"]).upper())
+    sign_line = f"{zodiac_symbol} {escape(sign).upper()} · СТИХИЯ {escape(element).upper()}" if sign else ""
 
     cover = f"""
 <section class="cover">
-  {_stars(seed=zlib.crc32(name.encode()))}
-  <div class="brand">Код 2027 · Астро и Матрица</div>
-  <div class="title">Персональный гайд на 2027 год</div>
-  <div class="subtitle">{escape(title)}</div>
-  <div class="halo">
-    <div class="num">{yn}</div>
-    <div class="arc">{escape(year['name'])}</div>
-    <div class="lbl">аркан 2027 года</div>
+  {_decor(seed, fixed=False)}
+  <div class="shelf"></div>
+  <div class="arch"></div>
+  {_wheel()}
+  <div class="arc-num"><div class="n">{yn}</div><div class="l">АРКАН 2027 ГОДА</div>
+    <div class="a">{escape(year['name'])}</div></div>
+  <div class="cover-top">КОД 2027  /  ПЕРСОНАЛЬНЫЙ ГАЙД</div>
+  <div class="cover-text">
+    <div class="title">Твой<br>2027</div>
+    <div class="subtitle">{escape(title)}</div>
+    <div class="rule"></div>
+    <div class="tags">ДЕНЬГИ · ЛЮБОВЬ · РЕСУРС<br>12 МЕСЯЦЕВ</div>
+    <div class="name">{escape(name)}</div>
+    <div class="meta">{' · '.join(meta)}<br>{sign_line}</div>
   </div>
-  <div class="name">{escape(name)}</div>
-  <div class="divider"></div>
-  <div class="meta">{' · '.join(meta)}<br>{sign_line}</div>
   <div class="cover-foot">СОЗДАНО {datetime.now().strftime('%d.%m.%Y')} · ТОЛЬКО ДЛЯ ТЕБЯ</div>
 </section>"""
 
@@ -273,26 +340,26 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
         )
     codes = f"""
 <section>
-  <h1>Твои коды 2027 года</h1>
-  <p class="lead">Это опорные точки твоего года. Аркан года задаёт главную тему, аркан финансов подсказывает,
-  как растут деньги, аркан отношений раскрывает сценарий любви. Возвращайся к этой странице,
+  {_head("Карта года", "Твои коды 2027", newpage=False)}
+  <p class="lead">Опорные точки твоего года. Возвращайся к этой странице,
   когда нужно быстро вспомнить свой курс.</p>
   <table class="codes">{''.join(rows)}</table>
+  <h3>Как читать гайд</h3>
+  <p>Этот прогноз составлен лично для тебя, {escape(name)}. Он не предсказывает судьбу,
+  а показывает энергии и возможности 2027 года, на которые стоит опираться. Аркан года задаёт
+  главную тему, аркан финансов подсказывает, как растут деньги, аркан отношений раскрывает сценарий любви.</p>
   <p class="note">Расчёт по системе 22 старших арканов: числа больше 22 сводятся к сумме цифр.</p>
 </section>"""
 
     body = f"""
 <section>
-  <h2 class="newpage"><span class="mark">✦</span> Как читать этот гайд</h2>
-  <p>Этот прогноз составлен лично для тебя, {escape(name)}. Он не предсказывает судьбу,
-  а показывает энергии и возможности 2027 года, на которые стоит опираться.</p>
   {report_text_to_html(report_text)}
   <p class="note">Прогноз носит информационно-развлекательный характер и не заменяет консультацию специалистов.</p>
 </section>"""
 
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">
 <title>Код 2027: {escape(name)}</title><style>{CSS}</style></head>
-<body>{cover}{codes}{body}</body></html>"""
+<body>{cover}{_decor(seed)}{codes}{body}</body></html>"""
 
 
 def build_certificate_html(friend_name: str, giver_name: str, promo_code: str, bot_username: str) -> str:
@@ -301,20 +368,22 @@ def build_certificate_html(friend_name: str, giver_name: str, promo_code: str, b
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">
 <title>Подарочный сертификат</title><style>{CSS}</style></head><body>
 <section class="cert">
-  {_stars(seed=zlib.crc32(promo_code.encode()), count=80)}
+  {_decor(zlib.crc32(promo_code.encode()), fixed=False)}
   <div class="frame"></div><div class="frame2"></div>
-  <div class="brand">Код 2027 · Астро и Матрица</div>
-  <div class="title">Подарочный сертификат</div>
-  <div class="divider"></div>
-  <div class="for">для</div>
-  <div class="who">{escape(friend_name)}</div>
-  <div class="subtitle">с любовью от {escape(giver_name)}</div>
-  <div class="what">Персональный PDF-прогноз на 2027 год<br>
-  <b style="color:#f3d98f;font-weight:normal">Комбо: Матрица судьбы + Астрология</b><br>
-  любовь · деньги · карьера · здоровье · 12 месяцев</div>
-  <div class="promo">{escape(promo_code)}</div>
-  <div class="how">{how_link}найди в Telegram бота <b>@{escape(bot_username or 'бота')}</b>,
-  нажми «У меня есть промокод» и введи код.<br>Сертификат действует до 31.12.2027.</div>
+  <div class="cert-body">
+    <div class="kicker">Код 2027 · Астро и Матрица</div>
+    <div class="title" style="font-size:34pt;margin-top:3mm">Подарочный сертификат</div>
+    <div class="orn"><span></span>✦<span></span></div>
+    <div class="for">для</div>
+    <div class="who">{escape(friend_name)}</div>
+    <div class="from">с любовью от {escape(giver_name)}</div>
+    <div class="what">Персональный PDF-прогноз на 2027 год<br>
+    <b>Комбо: Матрица судьбы + Астрология</b><br>
+    любовь · деньги · карьера · здоровье · 12 месяцев</div>
+    <div class="promo">{escape(promo_code)}</div>
+    <div class="how">{how_link}найди в Telegram бота <b>@{escape(bot_username or 'бота')}</b>,
+    нажми «У меня есть промокод» и введи код.<br>Сертификат действует до 31.12.2027.</div>
+  </div>
 </section></body></html>"""
 
 

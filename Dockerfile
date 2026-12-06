@@ -15,6 +15,7 @@ RUN apt-get update \
         libffi-dev \
         shared-mime-info \
         fonts-dejavu-core \
+        fonts-ebgaramond \
         fontconfig \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
