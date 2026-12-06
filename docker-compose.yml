@@ -6,5 +6,13 @@ services:
     env_file: .env
     environment:
       DB_PATH: /app/data/bot.db
+      PDF_DIR: /app/data/pdfs
+      TZ: Europe/Moscow
     volumes:
+      # База SQLite и сгенерированные PDF живут на хосте и переживают пересборку контейнера
       - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

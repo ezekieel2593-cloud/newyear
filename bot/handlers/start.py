@@ -1,11 +1,11 @@
-"""Основной сценарий: меню → сбор данных → выбор направления → мини-прогноз → покупка."""
+"""Основной сценарий: меню → сбор данных → выбор направления → мини-прогноз."""
 from __future__ import annotations
 
 import re
 from html import escape
 
 from aiogram import F, Router
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -13,52 +13,40 @@ from bot.config import get_settings
 from bot.database import Database
 from bot.keyboards import inline as kb
 from bot.services.calculator import ARCANA, ZODIAC_EMOJI, calculate_profile, parse_date
-from bot.services.llm_service import TARIFF_TITLES, LLMService
+from bot.services.delivery import Delivery, profile_ready
+from bot.services.llm_service import LLMService
 from bot.states import Profile
+from bot.texts import NEED_PROFILE, PDF_CONTENTS, PROMO_RESULTS, WELCOME
 
 router = Router(name="start")
 
 TIME_RE = re.compile(r"^([01]?\d|2[0-3])[:.\- ]([0-5]\d)$")
 
-WELCOME = (
-    "🌟 <b>Код 2027 | Астро и Матрица</b>\n\n"
-    "Каким будет твой 2027 год? Здесь Матрица судьбы и астрология сходятся в одном "
-    "персональном прогнозе: любовь, деньги, карьера и 12 месяцев с точными подсказками.\n\n"
-    "🎁 Начни с <b>бесплатного мини-разбора</b>. Он займёт 1 минуту."
-)
 
-PDF_CONTENTS = (
-    "📖 <b>Что внутри PDF-прогноза на 2027 год</b>\n\n"
-    "• Главная энергия и задача твоего 2027 года\n"
-    "• ❤️ Любовь и отношения: окна возможностей и риски\n"
-    "• 💰 Деньги и финансы: когда расти, когда беречь\n"
-    "• 🚀 Карьера и реализация\n"
-    "• 🌿 Здоровье и личный ресурс\n"
-    "• 🗓 Прогноз по всем 12 месяцам 2027 года\n"
-    "• 🗝 Персональные рекомендации и практики\n"
-)
-
-
-def _tariff_price(tariff: str) -> int:
-    s = get_settings()
-    return {
-        "matrix_2027": s.price_single,
-        "astro_2027": s.price_single,
-        "combo_2027": s.price_combo,
-        "duo_2027": s.price_duo,
-    }[tariff]
-
-
-def _profile_ready(user: dict | None) -> bool:
-    return bool(user and user.get("birth_date") and user.get("arcana_year"))
+async def ask_name(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(Profile.name)
+    await message.answer("✍️ <b>Шаг 1 из 4.</b> Как тебя зовут?")
 
 
 # ---------------- меню ----------------
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext, db: Database) -> None:
+async def cmd_start(message: Message, state: FSMContext, command: CommandObject, db: Database,
+                    delivery: Delivery) -> None:
     await state.clear()
     u = message.from_user
     await db.ensure_user(u.id, u.username, u.full_name)
+
+    # Deep link: t.me/<bot>?start=promo_<CODE>
+    if command.args and command.args.lower().startswith("promo_"):
+        result = await delivery.redeem_promo(message.bot, u.id, command.args)
+        if result == "ok":
+            return
+        await message.answer(PROMO_RESULTS[result])
+        if result == "need_profile":
+            await ask_name(message, state)
+            return
+
     await message.answer(WELCOME, reply_markup=kb.main_menu())
 
 
@@ -70,7 +58,8 @@ async def nav_menu(call: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data == "menu:tariffs")
-async def menu_tariffs(call: CallbackQuery) -> None:
+async def menu_tariffs(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
     s = get_settings()
     text = (
         PDF_CONTENTS
@@ -78,7 +67,9 @@ async def menu_tariffs(call: CallbackQuery) -> None:
         f"🔮 <b>Матрица 2027</b>: {s.price_single} ₽\n"
         f"🌌 <b>Астрология 2027</b>: {s.price_single} ₽\n"
         f"✨ <b>Комбо 2-в-1</b> (синтез обеих систем): <b>{s.price_combo} ₽</b> 🔥 самый популярный\n"
-        f"👯‍♀️ <b>Для себя + подруги</b> (2 Комбо): {s.price_duo} ₽, выгода {2 * s.price_combo - s.price_duo} ₽\n"
+        f"👯‍♀️ <b>Для себя + подруги</b> (2 именных Комбо-PDF): {s.price_duo} ₽, "
+        f"выгода {2 * s.price_combo - s.price_duo} ₽\n"
+        f"🎁 <b>Подарочный сертификат</b> (Комбо для друга): {s.price_gift} ₽\n"
     )
     await call.message.answer(text, reply_markup=kb.tariffs_menu())
     await call.answer()
@@ -88,10 +79,10 @@ async def menu_tariffs(call: CallbackQuery) -> None:
 async def menu_gift(call: CallbackQuery) -> None:
     text = (
         "🎁 <b>Прогноз на 2027 год в подарок</b>\n\n"
-        "Отличный подарок на Новый год или день рождения: персональный PDF по Матрице судьбы "
-        "и астрологии.\n\n"
-        "👯‍♀️ Тариф <b>«Для себя + подруги»</b>: два Комбо-прогноза по выгодной цене. "
-        "После оплаты бот попросит данные второго человека."
+        "Отличный подарок на Новый год или день рождения!\n\n"
+        "🎟 <b>Подарочный сертификат</b>: красивый именной PDF с промокодом. Друг сам введёт свои данные "
+        "и получит полный Комбо-разбор.\n\n"
+        "👯‍♀️ <b>Для себя + подруги</b>: два именных Комбо-PDF сразу, нужны имя и дата рождения подруги."
     )
     await call.message.answer(text, reply_markup=kb.gift_menu())
     await call.answer()
@@ -102,9 +93,7 @@ async def menu_gift(call: CallbackQuery) -> None:
 async def start_calc(call: CallbackQuery, state: FSMContext, db: Database) -> None:
     u = call.from_user
     await db.ensure_user(u.id, u.username, u.full_name)
-    await state.clear()
-    await state.set_state(Profile.name)
-    await call.message.answer("✍️ <b>Шаг 1 из 4.</b> Как тебя зовут?")
+    await ask_name(call.message, state)
     await call.answer()
 
 
@@ -169,7 +158,7 @@ async def step_time_unknown(call: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.message(Profile.birth_city, F.text)
-async def step_city(message: Message, state: FSMContext, db: Database) -> None:
+async def step_city(message: Message, state: FSMContext, db: Database, delivery: Delivery) -> None:
     city = message.text.strip()
     if not (2 <= len(city) <= 80) or city.startswith("/"):
         await message.answer("Напиши, пожалуйста, название города 🙂")
@@ -192,6 +181,16 @@ async def step_city(message: Message, state: FSMContext, db: Database) -> None:
         arcana_finance=calc["arcana_finance"],
         arcana_love=calc["arcana_love"],
     )
+
+    # Если пользователь пришёл по промокоду: сразу выдаём подарок
+    user = await db.get_user(u.id)
+    if user and user.get("pending_promo"):
+        result = await delivery.redeem_promo(message.bot, u.id, user["pending_promo"])
+        if result == "ok":
+            return
+        await db.set_pending_promo(u.id, None)
+        await message.answer(PROMO_RESULTS.get(result, PROMO_RESULTS["not_found"]))
+
     year = ARCANA[calc["arcana_year"]]
     sign = calc["zodiac_sign"]
     free_used = await db.get_free_used(u.id)
@@ -209,8 +208,8 @@ async def step_city(message: Message, state: FSMContext, db: Database) -> None:
 @router.callback_query(F.data == "nav:modes")
 async def nav_modes(call: CallbackQuery, db: Database) -> None:
     user = await db.get_user(call.from_user.id)
-    if not _profile_ready(user):
-        await call.message.answer("Сначала давай рассчитаем твой код 2027 👇", reply_markup=kb.main_menu())
+    if not profile_ready(user):
+        await call.message.answer(NEED_PROFILE, reply_markup=kb.main_menu())
     else:
         await call.message.answer(
             "Выбери направление прогноза на 2027 год 👇",
@@ -227,8 +226,8 @@ async def choose_mode(call: CallbackQuery, db: Database, llm: LLMService) -> Non
         return
     uid = call.from_user.id
     user = await db.get_user(uid)
-    if not _profile_ready(user):
-        await call.message.answer("Сначала давай рассчитаем твой код 2027 👇", reply_markup=kb.main_menu())
+    if not profile_ready(user):
+        await call.message.answer(NEED_PROFILE, reply_markup=kb.main_menu())
         await call.answer()
         return
 
@@ -261,53 +260,6 @@ async def choose_mode(call: CallbackQuery, db: Database, llm: LLMService) -> Non
         "👇 <b>Получи полный PDF-прогноз на 2027 год:</b>",
         reply_markup=kb.purchase(mode),
     )
-
-
-# ---------------- тарифы / предзаказ ----------------
-@router.callback_query(F.data.startswith("buy:"))
-async def buy(call: CallbackQuery, db: Database) -> None:
-    tariff = call.data.split(":", 1)[1]
-    if tariff not in TARIFF_TITLES:
-        await call.answer()
-        return
-    u = call.from_user
-    await db.ensure_user(u.id, u.username, u.full_name)
-    price = _tariff_price(tariff)
-    order_id = await db.create_order(u.id, tariff, price, status="pending")
-
-    extra = {
-        "matrix_2027": "🔮 Расчёт по 22 арканам: аркан характера, года, финансов и отношений.",
-        "astro_2027": "🌌 Астрологический прогноз с учётом знака, стихии, времени и места рождения.",
-        "combo_2027": "✨ Синтез двух систем: где Матрица и звёзды совпадают, там главные события года.",
-        "duo_2027": "👯‍♀️ Два Комбо-прогноза: для тебя и для подруги (данные подруги спросим после оплаты).",
-    }[tariff]
-    await call.message.answer(
-        f"🧾 <b>Заказ №{order_id}: {TARIFF_TITLES[tariff]}</b>\n"
-        f"Стоимость: <b>{price} ₽</b>\n\n"
-        f"{extra}\n\n{PDF_CONTENTS}\n"
-        "📩 PDF придёт прямо в этот чат сразу после оплаты.\n\n"
-        "⏳ Онлайн-оплата подключается. Совсем скоро здесь можно будет оплатить картой.",
-        reply_markup=kb.checkout(tariff),
-    )
-    await call.answer()
-
-
-@router.callback_query(F.data.startswith("pay:"))
-async def pay_stub(call: CallbackQuery) -> None:
-    await call.answer("Оплата скоро будет доступна 🙏 Мы сохранили твой предзаказ!", show_alert=True)
-
-
-@router.callback_query(F.data == "nav:back")
-async def nav_back(call: CallbackQuery, db: Database) -> None:
-    user = await db.get_user(call.from_user.id)
-    if _profile_ready(user) and user.get("selected_mode"):
-        await call.message.answer(
-            "Выбери тариф полного прогноза на 2027 год 👇",
-            reply_markup=kb.purchase(user["selected_mode"]),
-        )
-    else:
-        await call.message.answer(WELCOME, reply_markup=kb.main_menu())
-    await call.answer()
 
 
 @router.message(Profile.birth_date)

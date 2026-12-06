@@ -22,6 +22,7 @@ def main_menu() -> InlineKeyboardMarkup:
         [_btn("✨ Рассчитать мой 2027 год бесплатно", "menu:calc")],
         [_btn("💎 Тарифы и что внутри PDF", "menu:tariffs")],
         [_btn("🎁 Подарить прогноз близкому", "menu:gift")],
+        [_btn("🎟 У меня есть промокод", "menu:promo")],
     ])
 
 
@@ -64,6 +65,7 @@ def tariffs_menu() -> InlineKeyboardMarkup:
         [_btn(f"🌌 Астрология 2027 — {s.price_single} ₽", "buy:astro_2027")],
         [_btn(f"✨ Комбо 2-в-1 — {s.price_combo} ₽ 🔥", "buy:combo_2027")],
         [_btn(f"👯‍♀️ Для себя + подруги — {s.price_duo} ₽", "buy:duo_2027")],
+        [_btn(f"🎁 Подарочный сертификат — {s.price_gift} ₽", "buy:gift_2027")],
         [_btn("✨ Сначала бесплатный расчёт", "menu:calc")],
         [_btn("⬅️ В меню", "nav:menu")],
     ])
@@ -72,17 +74,22 @@ def tariffs_menu() -> InlineKeyboardMarkup:
 def gift_menu() -> InlineKeyboardMarkup:
     s = get_settings()
     return InlineKeyboardMarkup(inline_keyboard=[
+        [_btn(f"🎁 Подарочный сертификат (Комбо) — {s.price_gift} ₽", "buy:gift_2027")],
         [_btn(f"👯‍♀️ Для себя + подруги — {s.price_duo} ₽", "buy:duo_2027")],
-        [_btn(f"🎁 Подарить Комбо — {s.price_combo} ₽", "buy:combo_2027")],
         [_btn("⬅️ В меню", "nav:menu")],
     ])
 
 
-def checkout(tariff: str) -> InlineKeyboardMarkup:
+def checkout(order_id: int, pay_url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("💳 Оплатить (скоро)", f"pay:{tariff}")],
-        [_btn("⬅️ Назад", "nav:back")],
+        [InlineKeyboardButton(text="💳 Оплатить через СБП / Картой РФ", url=pay_url)],
+        [_btn("🔄 Я оплатил — проверить платёж", f"check:{order_id}")],
+        [_btn("⬅️ Назад к тарифам", "nav:tariffs")],
     ])
+
+
+def cancel_to_tariffs() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[_btn("⬅️ Отмена", "nav:tariffs")]])
 
 
 def back_to_menu() -> InlineKeyboardMarkup:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 
 from aiogram import Bot, Dispatcher
@@ -11,8 +12,11 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.config import get_settings
 from bot.database import Database
-from bot.handlers import admin, start
+from bot.handlers import admin, payment, start
+from bot.services.delivery import Delivery
 from bot.services.llm_service import LLMService
+from bot.services.payment_service import PaymentService
+from bot.services.pdf_service import PdfService
 
 
 async def main() -> None:
@@ -27,11 +31,31 @@ async def main() -> None:
         logging.warning("LLM_API_KEY не задан: используется шаблонный fallback")
 
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(storage=MemoryStorage(), db=db, llm=llm)
-    dp.include_routers(admin.router, start.router)
 
-    await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+    bot_username = settings.bot_username
+    if not bot_username:
+        bot_username = (await bot.get_me()).username or ""
+        logging.info("BOT_USERNAME не задан, взят из Telegram: @%s", bot_username)
+
+    payments = PaymentService(settings.yookassa_shop_id, settings.yookassa_secret_key, bot_username)
+    if not payments.enabled:
+        logging.warning("ЮKassa не настроена: оплата недоступна (YOOKASSA_SHOP_ID / YOOKASSA_SECRET_KEY)")
+    pdf = PdfService(settings.pdf_dir, bot_username)
+    delivery = Delivery(db, llm, pdf, payments, admin_id=settings.admin_id)
+
+    dp = Dispatcher(storage=MemoryStorage(), db=db, llm=llm, payments=payments, delivery=delivery)
+    dp.include_routers(admin.router, payment.router, start.router)
+
+    watcher = asyncio.create_task(delivery.watch_payments(bot)) if payments.enabled else None
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        await dp.start_polling(bot)
+    finally:
+        if watcher:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+        await bot.session.close()
 
 
 if __name__ == "__main__":

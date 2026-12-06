@@ -6,3 +6,18 @@ class Profile(StatesGroup):
     birth_date = State()
     birth_time = State()
     birth_city = State()
+
+
+class DuoFriend(StatesGroup):
+    """Данные подруги для тарифа duo_2027."""
+    name = State()
+    birth_date = State()
+
+
+class GiftFriend(StatesGroup):
+    """Имя получателя подарочного сертификата gift_2027."""
+    name = State()
+
+
+class PromoInput(StatesGroup):
+    code = State()
