@@ -9,6 +9,7 @@ WeasyPrint импортируется лениво: на Windows без GTK бо
 from __future__ import annotations
 
 import asyncio
+import base64
 import math
 import random
 import re
@@ -37,11 +38,25 @@ COCOA = "#5e4237"     # подписи, капитель
 TAUPE = "#b7a59a"     # линии
 PEARL = "#f7f3ef"     # фон
 
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+
+
+def _data_uri(name: str) -> str:
+    """Картинка фона, встроенная в HTML (не зависит от путей и base_url)."""
+    path = ASSETS / name
+    if not path.exists():
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+COVER_BG = _data_uri("cover_bg.jpg")
+PAGE_BG = _data_uri("page_bg.jpg")
+
 CSS = f"""
 @page {{
   size: A4;
   margin: 24mm 20mm 22mm 20mm;
-  background: linear-gradient(160deg, #fbf9f6 0%, #f3eee9 45%, #f8f5f1 70%, #ece5df 100%);
+  background: #f7f4f1 url("{PAGE_BG}") no-repeat center / cover;
   @top-left {{
     content: "КОД 2027  /  ПЕРСОНАЛЬНЫЙ ГАЙД";
     font-family: "DejaVu Sans", sans-serif; font-size: 6.5pt; letter-spacing: 1.2pt; color: {COCOA};
@@ -79,7 +94,7 @@ body {{
 /* ---------- обложка ---------- */
 .cover {{
   page: cover; position: relative; width: 210mm; height: 297mm; overflow: hidden;
-  background: linear-gradient(165deg, #fdfcfa 0%, #f2ede8 50%, #e7e0da 100%);
+  background: #f2ede8 url("{COVER_BG}") no-repeat center / cover;
   page-break-after: always;
 }}
 .cover > div {{ position: absolute; }}
@@ -95,6 +110,8 @@ body {{
   left: 14mm; top: 40mm; width: 82mm; height: 150mm; border-radius: 41mm 41mm 0 0;
   background: linear-gradient(180deg, #ffffff 0%, #f1ebe6 100%); border: 0.5pt solid #e1d7cf;
 }}
+.wheel-bg {{ left: 12mm; top: 54mm; width: 86mm; height: 86mm; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,0.8) 0%, rgba(255,255,255,0.4) 58%, rgba(255,255,255,0) 72%); }}
 .wheel {{ left: 20mm; top: 62mm; width: 70mm; height: 70mm; border-radius: 50%; border: 0.5pt solid {TAUPE}; }}
 .wheel-in {{ left: 31mm; top: 73mm; width: 48mm; height: 48mm; border-radius: 50%; border: 0.4pt solid #cdbfb5; }}
 .wheel-core {{ left: 43mm; top: 85mm; width: 24mm; height: 24mm; border-radius: 50%;
@@ -104,7 +121,7 @@ body {{
 .arc-num .n {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 40pt; color: {COCOA}; line-height: 1; }}
 .arc-num .l {{ font-size: 6.5pt; letter-spacing: 1.6pt; color: {COCOA}; margin-top: 2mm; }}
 .arc-num .a {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 13pt; color: {INK}; margin-top: 1mm; }}
-.cover-text {{ left: 104mm; right: 14mm; top: 70mm; text-align: center; }}
+.cover-text {{ left: 104mm; right: 12mm; top: 50mm; text-align: center; }}
 .title {{ font-size: 40pt; line-height: 1.02; color: {INK}; letter-spacing: 0.5pt; }}
 .subtitle {{ font-family: "EB Garamond", "DejaVu Serif", serif; font-size: 12pt; letter-spacing: 1.5pt;
   color: {COCOA}; margin-top: 4mm; text-transform: lowercase; }}
@@ -155,7 +172,7 @@ ul.tips li:before {{ content: "•"; color: {COCOA}; position: absolute; left: 0
 /* ---------- сертификат ---------- */
 .cert {{
   page: cover; position: relative; width: 210mm; height: 297mm; overflow: hidden; text-align: center;
-  background: linear-gradient(165deg, #fdfcfa 0%, #f2ede8 55%, #e7e0da 100%);
+  background: #f2ede8 url("{PAGE_BG}") no-repeat center / cover;
 }}
 .cert > div {{ position: absolute; }}
 .frame {{ top: 12mm; left: 12mm; right: 12mm; bottom: 12mm; border: 0.5pt solid {TAUPE}; }}
@@ -202,7 +219,7 @@ def _decor(seed: int, fixed: bool = True) -> str:
 def _wheel() -> str:
     """Зодиакальный круг в арке обложки."""
     cx, cy, r = 55.0, 97.0, 29.5  # центр круга и радиус размещения знаков, мм
-    out = ['<div class="wheel"></div>', '<div class="wheel-in"></div>', '<div class="wheel-core"></div>']
+    out = ['<div class="wheel-bg"></div>', '<div class="wheel"></div>', '<div class="wheel-in"></div>', '<div class="wheel-core"></div>']
     for i, g in enumerate(ZODIAC_GLYPHS):
         a = math.radians(i * 30 - 90)
         x, y = cx + r * math.cos(a) - 4, cy + r * math.sin(a) - 2.6
@@ -302,9 +319,6 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
 
     cover = f"""
 <section class="cover">
-  {_decor(seed, fixed=False)}
-  <div class="shelf"></div>
-  <div class="arch"></div>
   {_wheel()}
   <div class="arc-num"><div class="n">{yn}</div><div class="l">АРКАН 2027 ГОДА</div>
     <div class="a">{escape(year['name'])}</div></div>
@@ -359,7 +373,7 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
 
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">
 <title>Код 2027: {escape(name)}</title><style>{CSS}</style></head>
-<body>{cover}{_decor(seed)}{codes}{body}</body></html>"""
+<body>{cover}{codes}{body}</body></html>"""
 
 
 def build_certificate_html(friend_name: str, giver_name: str, promo_code: str, bot_username: str) -> str:
@@ -368,7 +382,6 @@ def build_certificate_html(friend_name: str, giver_name: str, promo_code: str, b
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">
 <title>Подарочный сертификат</title><style>{CSS}</style></head><body>
 <section class="cert">
-  {_decor(zlib.crc32(promo_code.encode()), fixed=False)}
   <div class="frame"></div><div class="frame2"></div>
   <div class="cert-body">
     <div class="kicker">Код 2027 · Астро и Матрица</div>
