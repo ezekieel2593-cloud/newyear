@@ -9,6 +9,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
+from bot.config import get_settings
 from bot.database import Database
 from bot.keyboards import inline as kb
 from bot.services.calculator import parse_date
@@ -21,6 +22,9 @@ from bot.texts import NEED_PROFILE, PROMO_RESULTS
 log = logging.getLogger(__name__)
 router = Router(name="payment")
 
+ADMIN_TEST_MARK = "admin_test"
+ADMIN_TEST_MESSAGE = "🛠 Режим админа: оплата пропущена, собираю ваш PDF-гайд на 2027 год..."
+
 
 async def _create_checkout(
     message: Message,
@@ -28,10 +32,20 @@ async def _create_checkout(
     tariff: str,
     db: Database,
     payments: PaymentService,
+    delivery: Delivery,
     friend_name: str | None = None,
     friend_birth_date: str | None = None,
 ) -> None:
-    """Создаёт заказ и платёж ЮKassa, отправляет экран оплаты."""
+    """Создаёт заказ и платёж ЮKassa, отправляет экран оплаты. Для админа: тестовая выдача без оплаты."""
+    if user_id == get_settings().admin_id:
+        # Тестовый режим: без ЮKassa. Пометка admin_test в payment_id, сумма 0, чтобы не искажать выручку.
+        order_id = await db.create_order(user_id, tariff, 0, status="paid", friend_name=friend_name,
+                                         friend_birth_date=friend_birth_date)
+        await db.set_payment(order_id, ADMIN_TEST_MARK, "")
+        await message.answer(ADMIN_TEST_MESSAGE)
+        delivery.spawn(delivery.deliver_safe(message.bot, order_id))
+        return
+
     price = tariff_price(tariff)
     if not payments.enabled:
         await message.answer(
@@ -73,7 +87,8 @@ async def _create_checkout(
 
 # ---------------- выбор тарифа ----------------
 @router.callback_query(F.data.startswith("buy:"))
-async def buy(call: CallbackQuery, state: FSMContext, db: Database, payments: PaymentService) -> None:
+async def buy(call: CallbackQuery, state: FSMContext, db: Database, payments: PaymentService,
+              delivery: Delivery) -> None:
     tariff = call.data.split(":", 1)[1]
     if tariff not in TARIFFS:
         await call.answer()
@@ -103,7 +118,7 @@ async def buy(call: CallbackQuery, state: FSMContext, db: Database, payments: Pa
         )
         return
 
-    await _create_checkout(call.message, u.id, tariff, db, payments)
+    await _create_checkout(call.message, u.id, tariff, db, payments, delivery)
 
 
 # ---------------- данные подруги (duo) ----------------
@@ -122,7 +137,8 @@ async def duo_name(message: Message, state: FSMContext) -> None:
 
 
 @router.message(DuoFriend.birth_date, F.text)
-async def duo_date(message: Message, state: FSMContext, db: Database, payments: PaymentService) -> None:
+async def duo_date(message: Message, state: FSMContext, db: Database, payments: PaymentService,
+                   delivery: Delivery) -> None:
     value = message.text.strip().replace("/", ".").replace("-", ".")
     try:
         d = parse_date(value)
@@ -131,19 +147,20 @@ async def duo_date(message: Message, state: FSMContext, db: Database, payments: 
         return
     data = await state.get_data()
     await state.clear()
-    await _create_checkout(message, message.from_user.id, "duo_2027", db, payments,
+    await _create_checkout(message, message.from_user.id, "duo_2027", db, payments, delivery,
                            friend_name=data["friend_name"], friend_birth_date=d.strftime("%d.%m.%Y"))
 
 
 # ---------------- получатель сертификата (gift) ----------------
 @router.message(GiftFriend.name, F.text)
-async def gift_name(message: Message, state: FSMContext, db: Database, payments: PaymentService) -> None:
+async def gift_name(message: Message, state: FSMContext, db: Database, payments: PaymentService,
+                    delivery: Delivery) -> None:
     name = message.text.strip()
     if not (1 <= len(name) <= 50) or name.startswith("/"):
         await message.answer("Напиши, пожалуйста, имя получателя (до 50 символов) 🙂")
         return
     await state.clear()
-    await _create_checkout(message, message.from_user.id, "gift_2027", db, payments, friend_name=name)
+    await _create_checkout(message, message.from_user.id, "gift_2027", db, payments, delivery, friend_name=name)
 
 
 @router.message(DuoFriend.name)
