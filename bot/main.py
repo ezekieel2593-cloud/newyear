@@ -36,6 +36,10 @@ async def main() -> None:
     await db.init()
 
     llm = LLMService(settings.llm_api_key, settings.llm_base_url, settings.llm_model)
+    if settings.llm_enabled:
+        logging.info("LLM включён: %s через %s", settings.llm_model, settings.llm_base_url)
+    else:
+        logging.warning("LLM_API_KEY пустой: тексты будут шаблонными, без ИИ")
     if not settings.llm_enabled:
         logging.warning("LLM_API_KEY не задан: используется шаблонный fallback")
 

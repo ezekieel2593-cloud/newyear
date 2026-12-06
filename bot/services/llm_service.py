@@ -190,6 +190,20 @@ class LLMService:
             else None
         )
 
+    async def diagnose(self) -> str:
+        """Пробный запрос к LLM для /llm: возвращает понятный статус или текст ошибки."""
+        if self.client is None:
+            return "❌ LLM_API_KEY пустой: бот пишет шаблонные тексты без ИИ."
+        try:
+            resp = await self.client.chat.completions.create(
+                model=self.model, messages=[{"role": "user", "content": "Ответь одним словом: работает?"}],
+                max_tokens=10,
+            )
+            answer = (resp.choices[0].message.content or "").strip()
+            return f"✅ ИИ отвечает. Модель: {self.model}, base_url: {self.client.base_url}\nОтвет: {answer}"
+        except Exception as e:  # noqa: BLE001
+            return f"❌ Ошибка ИИ ({type(e).__name__}).\nМодель: {self.model}, base_url: {self.client.base_url}\n{e}"
+
     async def _chat(self, prompt: str, max_tokens: int, temperature: float = 0.9) -> str | None:
         if self.client is None:
             return None

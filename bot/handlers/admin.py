@@ -11,6 +11,7 @@ from bot.config import get_settings
 from bot.database import Database
 from bot.services.calculator import parse_date
 from bot.services.delivery import Delivery, profile_ready
+from bot.services.llm_service import LLMService
 from bot.tariffs import NEEDS_PROFILE, TARIFFS
 
 router = Router(name="admin")
@@ -24,6 +25,12 @@ GIFT_USAGE = (
     "Для gift_2027: <code>/gift 123 gift_2027 Имя получателя</code>\n"
     "Пользователь должен хотя бы раз нажать /start, для matrix/astro/combo/duo — заполнить анкету."
 )
+
+
+@router.message(Command("llm"))
+async def cmd_llm(message: Message, llm: LLMService) -> None:
+    await message.answer("⏳ Проверяю подключение к ИИ...")
+    await message.answer(escape((await llm.diagnose())[:3500]))
 
 
 @router.message(Command("stats"))
