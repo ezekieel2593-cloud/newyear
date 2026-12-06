@@ -57,7 +57,7 @@ CSS = f"""
 @page {{
   size: A4;
   margin: 24mm 20mm 22mm 20mm;
-  background: #f7f4f1 url("{PAGE_BG}") no-repeat center / cover;
+  background: #f7f4f1;
   @top-left {{
     content: "КОД 2027  /  ПЕРСОНАЛЬНЫЙ ГАЙД";
     font-family: "DejaVu Sans", sans-serif; font-size: 6.5pt; letter-spacing: 1.2pt; color: {COCOA};
@@ -91,6 +91,10 @@ body {{
   position: absolute; border-radius: 50%;
   background: radial-gradient(circle, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0) 70%);
 }}
+
+/* Фон на весь лист A4: fixed повторяется на каждой странице, сдвиг компенсирует поля @page */
+.pagebg {{ position: fixed; top: -24mm; left: -20mm; width: 210mm; height: 297mm; z-index: -1; }}
+.pagebg img {{ width: 210mm; height: 297mm; display: block; }}
 
 /* ---------- обложка ---------- */
 .cover {{
@@ -376,7 +380,7 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
 
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">
 <title>Код 2027: {escape(name)}</title><style>{CSS}</style></head>
-<body>{cover}{codes}{body}</body></html>"""
+<body>{cover}{f'<div class="pagebg"><img src="{PAGE_BG}"></div>' if PAGE_BG else ''}{codes}{body}</body></html>"""
 
 
 def build_certificate_html(friend_name: str, giver_name: str, promo_code: str, bot_username: str) -> str:
