@@ -9,3 +9,7 @@ data/
 .idea/
 .vscode/
 *.log
+
+# Референсы дизайна: не публикуем
+reference/
+*.pdf
