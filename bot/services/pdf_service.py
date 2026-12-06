@@ -21,6 +21,7 @@ from typing import Any
 
 from bot.services.calculator import ARCANA, ELEMENTS, ZODIAC_EMOJI, element_of
 from bot.services.llm_service import MONTHS, REPORT_SECTIONS
+from bot.services.astro2027 import SIGN_RULER, key_transit, saturn_theme
 from bot.tariffs import TARIFF_TITLES
 
 # Эмодзи из LLM-текста в PDF не рендерятся: вырезаем.
@@ -322,7 +323,15 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
         meta.append(f"ВРЕМЯ {escape(profile['birth_time'])}")
     if profile.get("birth_city"):
         meta.append(escape(profile["birth_city"]).upper())
-    sign_line = f"{zodiac_symbol} {escape(sign).upper()} · СТИХИЯ {escape(element).upper()}" if sign else ""
+    mode = {"matrix_2027": "matrix", "astro_2027": "astro"}.get(tariff, "combo")
+    sign_line = (f"{zodiac_symbol} {escape(sign).upper()} · СТИХИЯ {escape(element).upper()}"
+                 if sign and mode != "matrix" else "")
+    if mode == "astro":
+        badge = (f'<div class="arc-num"><div class="n">{zodiac_symbol}</div><div class="l">ЗНАК ЗОДИАКА</div>'
+                 f'<div class="a">{escape(sign)} · {escape(SIGN_RULER.get(sign, ""))}</div></div>')
+    else:
+        badge = (f'<div class="arc-num"><div class="n">{yn}</div><div class="l">АРКАН 2027 ГОДА</div>'
+                 f'<div class="a">{escape(year["name"])}</div></div>')
 
     cover = f"""
 <section class="cover">
@@ -335,12 +344,22 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
     <div class="tags">ДЕНЬГИ · ЛЮБОВЬ · РЕСУРС<br>12 МЕСЯЦЕВ</div>
     <div class="name">{escape(name)}</div>
     <div class="meta">{' · '.join(meta)}<br>{sign_line}</div>
-    <div class="arc-num"><div class="n">{yn}</div><div class="l">АРКАН 2027 ГОДА</div>
-      <div class="a">{escape(year['name'])}</div></div>
+    {badge}
   </div>
   <div class="cover-foot">СОЗДАНО {datetime.now().strftime('%d.%m.%Y')} · ТОЛЬКО ДЛЯ ТЕБЯ</div>
 </section>"""
 
+    astro_rows = [
+        "<tr>" + _code_cell("Знак зодиака", f"{zodiac_symbol} {sign}", f"Солнечный знак: основа характера и вектора года.")
+        + _code_cell("Стихия", element or "—", f"{ELEMENTS.get(element, '')}.") + "</tr>",
+        "<tr>" + _code_cell("Планета-управитель", SIGN_RULER.get(sign, "—"), "Задаёт стиль действий и источник силы.")
+        + _code_cell("Время и место рождения",
+                     " · ".join(x for x in (profile.get("birth_time") or "время не указано",
+                                            profile.get("birth_city") or "") if x),
+                     "Уточняют асцендент и дома гороскопа.") + "</tr>",
+        "<tr>" + _code_cell("Ключевой транзит 2027", "Юпитер · Сатурн", f"{key_transit(sign)}. {saturn_theme(sign)}.",
+                            wide=True) + "</tr>",
+    ]
     rows = [
         "<tr>"
         + _code_cell("Личный аркан", f"{profile['arcana_personal']} · {ARCANA[profile['arcana_personal']]['name']}",
@@ -354,11 +373,20 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
                      ARCANA[profile["arcana_love"]]["meaning"])
         + "</tr>",
     ]
-    if sign:
-        rows.append(
-            "<tr>" + _code_cell("Знак и стихия", f"{zodiac_symbol} {sign} · {element}",
-                                f"Стихия {element}: {ELEMENTS.get(element, '')}.", wide=True) + "</tr>"
-        )
+    if mode == "astro":
+        rows = astro_rows
+        how = ("Солнечный знак и стихия описывают твою природу, планета-управитель — источник силы, "
+               "а транзиты Юпитера и Сатурна, затмения и ретроградные периоды показывают, когда и где действовать.")
+        note = "Астрологический расчёт по солнечному знаку и транзитам 2027 года."
+    elif mode == "matrix":
+        how = ("Аркан года задаёт главную тему, аркан финансов подсказывает, как растут деньги, "
+               "аркан отношений раскрывает сценарий любви.")
+        note = "Расчёт по системе 22 старших арканов: числа больше 22 сводятся к сумме цифр."
+    else:
+        rows = astro_rows + rows
+        how = ("Сначала астрологический вектор: знак, стихия и транзиты 2027 года. Затем арканы Матрицы судьбы: "
+               "тема года, деньги и отношения. Там, где системы совпадают, главные события года.")
+        note = "Астрология по солнечному знаку и транзитам 2027; Матрица по 22 старшим арканам."
     codes = f"""
 <section>
   {_head("Карта года", "Твои коды 2027", newpage=False)}
@@ -367,9 +395,8 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
   <table class="codes">{''.join(rows)}</table>
   <h3>Как читать гайд</h3>
   <p>Этот прогноз составлен лично для тебя, {escape(name)}. Он не предсказывает судьбу,
-  а показывает энергии и возможности 2027 года, на которые стоит опираться. Аркан года задаёт
-  главную тему, аркан финансов подсказывает, как растут деньги, аркан отношений раскрывает сценарий любви.</p>
-  <p class="note">Расчёт по системе 22 старших арканов: числа больше 22 сводятся к сумме цифр.</p>
+  а показывает энергии и возможности 2027 года, на которые стоит опираться. {how}</p>
+  <p class="note">{note}</p>
 </section>"""
 
     body = f"""
