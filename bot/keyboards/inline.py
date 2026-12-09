@@ -59,7 +59,7 @@ def purchase(mode: str) -> InlineKeyboardMarkup:
             _btn(f"🌌 Только Астро — {s.price_single} ₽", "buy:astro_2027"),
         )
     if mode in ("astro", "combo"):
-        kb.row(_btn("📍 Изменить город Соляра 2027", "solar:change"))
+        kb.row(_btn("📍 Изменить город дня рождения 2027", "solar:change"))
     kb.row(_btn("🔄 Другое направление", "nav:modes"), _btn("📝 Изменить данные", "nav:edit"))
     return kb.as_markup()
 

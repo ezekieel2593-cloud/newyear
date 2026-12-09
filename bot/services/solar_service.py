@@ -459,15 +459,15 @@ class SkyEvent:
     planet: str = ""
 
 
-@lru_cache(maxsize=1)
-def sky_2027() -> tuple[list[dict[str, tuple[float, float]]], list[SkyEvent]]:
-    """Положения планет на 15 число каждого месяца 2027 и события неба: затмения, станции, смены знаков."""
+@lru_cache(maxsize=2)
+def sky_2027(year: int = SOLAR_YEAR) -> tuple[list[dict[str, tuple[float, float]]], list[SkyEvent]]:
+    """Положения планет на 15 число каждого месяца года и события неба: затмения, станции, смены знаков."""
     e = _swe()
-    start, end = float(e.julday(SOLAR_YEAR, 1, 1, 0.0)), float(e.julday(SOLAR_YEAR + 1, 1, 1, 0.0))
+    start, end = float(e.julday(year, 1, 1, 0.0)), float(e.julday(year + 1, 1, 1, 0.0))
 
     monthly = []
     for m in range(1, 13):
-        jd = float(e.julday(SOLAR_YEAR, m, 15, 12.0))
+        jd = float(e.julday(year, m, 15, 12.0))
         monthly.append({p: _calc(jd, p) for p in MONTH_PLANETS})
 
     events: list[SkyEvent] = []
@@ -547,7 +547,7 @@ class Body:
 
 @dataclass
 class SolarChart:
-    year: int
+    year: int                      # год гида (календарный, напр. 2027) — для подписей и транзитов
     precise: bool                  # точные дома и ASC (есть время рождения и город)
     time_known: bool
     moment_utc: datetime
@@ -564,6 +564,13 @@ class SolarChart:
     notes: list[str] = field(default_factory=list)
     months: list[dict[str, Any]] = field(default_factory=list)
     events: list[SkyEvent] = field(default_factory=list)
+    # Навигатор по календарному году гида (2027): какое возвращение активно в каком месяце
+    guide_year: int = 0            # календарный год, для которого строим прогноз (2027)
+    return_year: int = 0           # фактический год этого возвращения Солнца (может быть 2026)
+    birthday_month: int = 0
+    birthday_day: int = 0
+    solar_before_bday: "SolarChart | None" = None  # соляр, активный ДО дня рождения в guide_year
+    solar_after_bday: "SolarChart | None" = None   # соляр, активный С дня рождения в guide_year
 
     # ----- дома -----
     def house_of(self, lon: float) -> int:
@@ -598,6 +605,27 @@ class SolarChart:
 
     def planets_in(self, house: int) -> list[Body]:
         return [b for b in self.bodies.values() if b.house == house]
+
+    # ----- какой соляр активен для месяца календарного года -----
+    @property
+    def guide(self) -> int:
+        return self.guide_year or self.year
+
+    def chart_for_month(self, month: int) -> "SolarChart":
+        """Соляр, активный в данном месяце guide_year (с учётом смены соляра в день рождения)."""
+        bm = self.birthday_month
+        if not bm:
+            return self
+        if month < bm:
+            return self.solar_before_bday or self
+        if month > bm:
+            return self.solar_after_bday or self
+        # месяц дня рождения: выбираем соляр, который покрывает большую часть месяца
+        bd = self.birthday_day or 15
+        return (self.solar_after_bday or self) if bd <= 15 else (self.solar_before_bday or self)
+
+    def is_birthday_month(self, month: int) -> bool:
+        return bool(self.birthday_month) and month == self.birthday_month
 
     # ----- время -----
     @property
@@ -639,21 +667,41 @@ class SolarChart:
 
     def month_line(self, month: int) -> str:
         """Транзиты месяца по домам Соляра (данные для промпта)."""
-        data = self.months[month - 1]
+        chart = self.chart_for_month(month)
+        data = chart.months[month - 1]
         parts = []
         for name in MONTH_PLANETS:
             lon, speed, house = data[name]
             parts.append(f"{name} {SIGN_PREP[sign_of(lon)]}{' (R)' if speed < 0 and name != 'Солнце' else ''}"
                          f" — {house} дом")
         line = f"{MONTHS_RU[month - 1]}: " + "; ".join(parts)
-        evs = self.events_in_month(month)
+        evs = chart.events_in_month(month)
         if evs:
-            line += ". События: " + "; ".join(self.event_text(ev) for ev in evs)
-        sr_month = self.moment_local.month if self.moment_local.year == self.year else 0
-        if month < sr_month:
-            line += f". (До включения Соляра {self.year}: финал прошлого солярного года, подготовка)"
-        elif month == sr_month:
-            line += f". Включение Соляра 2027: {self.moment_short()}"
+            line += ". События: " + "; ".join(chart.event_text(ev) for ev in evs)
+
+        bm = self.birthday_month
+        guide = self.guide
+        if bm and month == bm:
+            # День рождения в guide_year: переключение солярного года
+            bday_chart = self.solar_after_bday or self
+            bday_moment = bday_chart.moment_short()
+            if self.solar_before_bday is not None:
+                # до ДР действует предыдущий соляр, после — новый (на guide_year)
+                line += (f". В этом месяце день рождения: {bday_moment} включается Соляр на {guide} год "
+                         f"(новый личный год). До этого момента действует предыдущий личный год, после — новый.")
+            else:
+                # dominant — предыдущий соляр, после ДР включится следующий
+                next_chart = self.solar_after_bday
+                if next_chart is not None:
+                    line += (f". В этом месяце день рождения: {next_chart.moment_short()} включится следующий "
+                             f"личный год (новый Соляр). До этой даты действует Соляр, по которому построен прогноз.")
+                else:
+                    line += f". Включение Соляра на {guide} год: {bday_moment} (старт нового личного года)."
+        elif bm and month < bm and self.solar_before_bday is not None:
+            # начало года до дня рождения: ещё прошлый соляр
+            after = self.solar_after_bday or self
+            line += (f". (До дня рождения ещё действует предыдущий личный год; "
+                     f"Соляр на {guide} год включится {after.moment_short()}.)")
         return line
 
 
@@ -671,11 +719,11 @@ def _natal_utc(birth_date: str, birth_time: str | None, tz: str) -> datetime:
     return local.astimezone(timezone.utc)
 
 
-def _solar_return_jd(natal_sun: float, birth: date) -> float:
-    """Точный момент (UT) возвращения Солнца в натальный градус около дня рождения 2027 года."""
+def _solar_return_jd(natal_sun: float, birth: date, return_year: int) -> float:
+    """Точный момент (UT) возвращения Солнца в натальный градус около дня рождения в return_year."""
     e = _swe()
     day = min(birth.day, 28) if birth.month == 2 else birth.day
-    approx = float(e.julday(SOLAR_YEAR, birth.month, day, 0.0))
+    approx = float(e.julday(return_year, birth.month, day, 0.0))
     jd = float(e.solcross_ut(natal_sun, approx - 4))
     if abs(jd - approx) > 5:  # на всякий случай: ньютоновское уточнение от даты ДР
         jd = approx
@@ -688,12 +736,98 @@ def _solar_return_jd(natal_sun: float, birth: date) -> float:
     return jd
 
 
+def _overlap_with_guide(birth: date, return_year: int, guide_year: int) -> int:
+    """Сколько дней солярного года (от ДР return_year до ДР return_year+1) попадает в guide_year."""
+    day = min(birth.day, 28) if birth.month == 2 else birth.day
+    try:
+        start = date(return_year, birth.month, day)
+        end = date(return_year + 1, birth.month, day)
+    except ValueError:
+        start = date(return_year, birth.month, 28)
+        end = date(return_year + 1, birth.month, 28)
+    lo = max(start, date(guide_year, 1, 1))
+    hi = min(end, date(guide_year, 12, 31))
+    return max(0, (hi - lo).days)
+
+
+def _pick_return_year(birth: date, guide_year: int) -> int:
+    """Выбираем возвращение, которое покрывает большую часть guide_year.
+    Для людей, родившихся в первой половине года, это возврат в guide_year.
+    Для родившихся во второй половине — возврат в guide_year-1 (он начался в прошлом году,
+    но действует на большую часть guide_year)."""
+    y_prev, y_curr = guide_year - 1, guide_year
+    return y_curr if _overlap_with_guide(birth, y_curr, guide_year) >= _overlap_with_guide(birth, y_prev, guide_year) else y_prev
+
+
+def _build_chart_for_return(
+    *,
+    return_year: int,
+    guide_year: int,
+    birth: date,
+    birth_time: str | None,
+    natal_sun: float,
+    place: Place | None,
+    solar_input: str | None,
+    solar_place: Place | None,
+    notes: list[str],
+) -> SolarChart:
+    """Строит карту одного солнечного возвращения."""
+    jd_sr = _solar_return_jd(natal_sun, birth, return_year)
+
+    precise = bool(birth_time and place)
+    asc = mc = None
+    house_system = "дома от знака Солнца (солярная космограмма)"
+    cusps = _whole_sign_cusps(natal_sun)
+    if precise:
+        e = _swe()
+        try:
+            res = e.houses_with_fallback(jd_sr, place.lat, place.lon, b"P")
+            h_cusps, ascmc, used_fallback = res[0], res[1], bool(res[2])
+            house_system = "Порфирий (Плацидус не работает за полярным кругом)" if used_fallback else "Плацидус"
+        except Exception:  # noqa: BLE001 — старые версии API
+            h_cusps, ascmc = e.houses(jd_sr, place.lat, place.lon, b"P")
+            house_system = "Плацидус"
+        cusps = [float(c) % 360 for c in list(h_cusps)[:12]]
+        asc, mc = float(ascmc[0]) % 360, float(ascmc[1]) % 360
+
+    chart = SolarChart(
+        year=guide_year,
+        precise=precise,
+        time_known=bool(birth_time),
+        moment_utc=_dt(jd_sr),
+        tz=(place.tz if place else DEFAULT_TZ),
+        place=place,
+        solar_city_input=solar_input,
+        solar_city_found=bool(solar_place),
+        natal_sun=natal_sun,
+        asc=asc,
+        mc=mc,
+        cusps=cusps,
+        house_system=house_system,
+        bodies={},
+        notes=list(notes),
+        guide_year=guide_year,
+        return_year=return_year,
+        birthday_month=birth.month,
+        birthday_day=birth.day,
+    )
+    for name in PLANETS:
+        lon, speed = _calc(jd_sr, name)
+        chart.bodies[name] = Body(name, lon, speed, chart.house_of(lon))
+
+    monthly, events = sky_2027(guide_year)
+    chart.events = list(events)
+    chart.months = [{p: (lon, sp, chart.house_of(lon)) for p, (lon, sp) in m.items()} for m in monthly]
+    return chart
+
+
 def build_solar(profile: dict[str, Any]) -> SolarChart | None:
-    """Синхронный расчёт Соляра 2027. None при любой ошибке (тексты уйдут в fallback по знаку)."""
+    """Синхронный расчёт Соляра на guide_year. None при любой ошибке (тексты уйдут в fallback по знаку)."""
     birth_date = profile.get("birth_date")
     if not birth_date:
         return None
     try:
+        birth = datetime.strptime(birth_date, "%d.%m.%Y").date()
         birth_time = profile.get("birth_time") or None
         birth_place = geocode(profile.get("birth_city"))
         solar_input = profile.get("solar_city") or None
@@ -718,38 +852,58 @@ def build_solar(profile: dict[str, Any]) -> SolarChart | None:
             birth_tz = birth_place.tz if birth_place else DEFAULT_TZ
             natal_dt = _natal_utc(birth_date, birth_time, birth_tz)
             natal_sun, _ = _calc(_jd(natal_dt), "Солнце")
-            jd_sr = _solar_return_jd(natal_sun, datetime.strptime(birth_date, "%d.%m.%Y").date())
 
-            precise = bool(birth_time and birth_place and place)
-            asc = mc = None
-            house_system = "дома от знака Солнца (солярная космограмма)"
-            cusps = _whole_sign_cusps(natal_sun)
-            if precise:
-                e = _swe()
-                try:
-                    res = e.houses_with_fallback(jd_sr, place.lat, place.lon, b"P")
-                    h_cusps, ascmc, used_fallback = res[0], res[1], bool(res[2])
-                    house_system = "Порфирий (Плацидус не работает за полярным кругом)" if used_fallback \
-                        else "Плацидус"
-                except Exception:  # noqa: BLE001 — старые версии API
-                    h_cusps, ascmc = e.houses(jd_sr, place.lat, place.lon, b"P")
-                    house_system = "Плацидус"
-                cusps = [float(c) % 360 for c in list(h_cusps)[:12]]
-                asc, mc = float(ascmc[0]) % 360, float(ascmc[1]) % 360
+            guide_year = SOLAR_YEAR
+            # Два возврата, которые покрывают календарный guide_year:
+            # - return in (guide_year-1): действует с ДР прошлого года до ДР guide_year (начало года)
+            # - return in (guide_year): действует с ДР guide_year до ДР следующего года (конец года)
+            return_prev_year = guide_year - 1
+            return_next_year = guide_year
 
-            chart = SolarChart(
-                year=SOLAR_YEAR, precise=precise, time_known=bool(birth_time), moment_utc=_dt(jd_sr),
-                tz=(place.tz if place else DEFAULT_TZ), place=place, solar_city_input=solar_input,
-                solar_city_found=bool(solar_place), natal_sun=natal_sun, asc=asc, mc=mc, cusps=cusps,
-                house_system=house_system, bodies={}, notes=notes,
+            dominant_year = _pick_return_year(birth, guide_year)
+            secondary_year = return_next_year if dominant_year == return_prev_year else return_prev_year
+
+            chart = _build_chart_for_return(
+                return_year=dominant_year,
+                guide_year=guide_year,
+                birth=birth,
+                birth_time=birth_time,
+                natal_sun=natal_sun,
+                place=place,
+                solar_input=solar_input,
+                solar_place=solar_place,
+                notes=notes,
             )
-            for name in PLANETS:
-                lon, speed = _calc(jd_sr, name)
-                chart.bodies[name] = Body(name, lon, speed, chart.house_of(lon))
 
-            monthly, events = sky_2027()
-        chart.events = list(events)
-        chart.months = [{p: (lon, sp, chart.house_of(lon)) for p, (lon, sp) in m.items()} for m in monthly]
+            # Строим второй соляр для помесячной точности (чтобы месяцы до/после дня рождения
+            # считались по правильной карте). Это важно для людей, родившихся не в самом начале года.
+            try:
+                secondary = _build_chart_for_return(
+                    return_year=secondary_year,
+                    guide_year=guide_year,
+                    birth=birth,
+                    birth_time=birth_time,
+                    natal_sun=natal_sun,
+                    place=place,
+                    solar_input=solar_input,
+                    solar_place=solar_place,
+                    notes=notes,
+                )
+            except Exception:  # noqa: BLE001
+                secondary = None
+                log.warning("Второй соляр (%s) не рассчитан, используем только основной", secondary_year)
+
+            if secondary is not None:
+                # chart — dominant. Привязываем второй соляр к нужной стороне от дня рождения.
+                if dominant_year == return_next_year:
+                    # dominant = соляр, который включается в день рождения guide_year (покрывает конец года)
+                    chart.solar_after_bday = None      # self — это и есть "после ДР"
+                    chart.solar_before_bday = secondary  # возврат прошлого года — покрывает начало года
+                else:
+                    # dominant = соляр, который включился в день рождения прошлого года (покрывает начало года)
+                    chart.solar_before_bday = None     # self — это и есть "до ДР"
+                    chart.solar_after_bday = secondary  # возврат guide_year — включится в день рождения
+
         return chart
     except Exception:  # noqa: BLE001 — расчёт не должен ронять бота
         log.exception("Расчёт Соляра не удался для %s", profile.get("user_id") or profile.get("full_name"))
@@ -771,14 +925,26 @@ async def attach_solar(profile: dict[str, Any]) -> dict[str, Any]:
 # ---------------- представления ----------------
 def solar_prompt_block(c: SolarChart) -> str:
     """Реальные параметры Соляра для LLM-промпта."""
+    guide = c.guide
     lines = [
-        f"СОЛЯР {c.year} (рассчитан астрономически по эфемеридам NASA/JPL, тропический зодиак"
+        f"СОЛЯР НА {guide} ГОД (личный астрологический год, рассчитан астрономически по эфемеридам NASA/JPL, тропический зодиак"
         + (f", дома: {c.house_system}" if c.precise else "") + "):",
         f"- Натальное Солнце: {fmt_deg(c.natal_sun)}",
         f"- Момент включения Соляра (возвращение Солнца в натальный градус): {c.moment_text()}",
         f"- Место построения карты: "
         + (f"{c.place.name} ({c.place.lat:.2f}, {c.place.lon:.2f})" if c.place else "не определено"),
     ]
+    if c.return_year and c.return_year < guide:
+        lines.append(
+            f"- Пояснение: этот Соляр включился в {c.return_year} году (в день рождения), но именно он управляет "
+            f"большей частью {guide} года — поэтому это Соляр на {guide} год. Так и объясняй пользователю просто."
+        )
+    elif c.solar_before_bday is not None:
+        lines.append(
+            f"- Пояснение: личный год на {guide} переключается в день рождения внутри {guide} года. "
+            f"До дня рождения действует предыдущий Соляр ({c.solar_before_bday.moment_short()}), "
+            f"с дня рождения — этот Соляр ({c.moment_short()})."
+        )
     if c.precise and c.asc is not None:
         lines += [
             f"- Асцендент Соляра: {fmt_deg(c.asc)} (тон года: {ASC_MEANING[c.asc_sign]})",
@@ -801,7 +967,10 @@ def solar_prompt_block(c: SolarChart) -> str:
                      + ", ".join(f"{i + 1} — {sign_of(cusp)}" for i, cusp in enumerate(c.cusps)))
     if c.notes:
         lines.append("- Ограничения расчёта: " + "; ".join(c.notes))
-    lines.append(f"\nТРАНЗИТЫ {c.year} ПО ДОМАМ СОЛЯРА (положения на 15 число месяца и события неба):")
+    lines.append(
+        f"\nТРАНЗИТЫ {guide} ГОДА ПО МЕСЯЦАМ (положения планет на 15 число месяца и события неба; "
+        f"дом указан по карте Соляра, которая действует в этот месяц):"
+    )
     lines += [c.month_line(m) for m in range(1, 13)]
     return "\n".join(lines)
 
@@ -810,36 +979,40 @@ def solar_summary_html(c: SolarChart | None) -> str:
     """Короткий блок для Telegram (безопасный HTML): дата Соляра, ASC, главный дом года."""
     if c is None:
         return ""
+    guide = c.guide
+    start = escape(c.moment_short())
+    note = f" (включился в {c.return_year}, действует на {guide} год)" if c.return_year and c.return_year < guide else ""
     if c.precise:
         return (
-            f"☀️ <b>Твой Соляр {c.year}</b>\n"
-            f"📅 Включение Соляра: <b>{escape(c.moment_short())}</b> ({escape(c.tz_label)})\n"
-            f"⬆️ Асцендент Соляра: <b>{fmt_deg(c.asc)}</b>\n"
-            f"🏠 Главный дом года: <b>Солнце в {c.sun_house} доме</b> · {HOUSE_THEMES[c.sun_house]}"
+            f"☀️ <b>Твой Соляр на {guide} год</b>\n"
+            f"📅 Старт личного года: <b>{start}</b> ({escape(c.tz_label)}){note}\n"
+            f"🧭 Настрой года: <b>{c.asc_sign}</b> — {ASC_MEANING[c.asc_sign]}\n"
+            f"🎯 Главная тема года: <b>{HOUSE_THEMES[c.sun_house]}</b>"
         )
     return (
-        f"☀️ <b>Твоя солярная космограмма {c.year}</b>\n"
-        f"📅 Возвращение Солнца: <b>{escape(c.moment_short())}</b>\n"
-        "⬆️ Асцендент Соляра: <i>нужны точное время и город рождения</i>\n"
-        f"🏠 Главная сфера года: <b>Юпитер в {c.focus_house} доме</b> от твоего Солнца · "
-        f"{HOUSE_THEMES[c.focus_house]}"
+        f"☀️ <b>Твой Соляр на {guide} год</b>\n"
+        f"📅 Старт личного года: <b>{start}</b>{note}\n"
+        "🧭 Настрой года: <i>уточнится, если указать точное время рождения</i>\n"
+        f"🎯 Главная тема года: <b>{HOUSE_THEMES[c.focus_house]}</b>"
     )
 
 
 def solar_table(c: SolarChart) -> list[tuple[str, str, str]]:
     """Строки таблицы ключевых показателей Соляра для PDF: (показатель, значение, расшифровка)."""
-    rows = [("Момент включения Соляра", c.moment_text(), "старт твоего личного астрологического года")]
+    guide = c.guide
+    rows = [("Старт личного года (Соляр)", c.moment_text(),
+             f"с этого момента отсчитывается твой личный год на {guide}")]
     if c.place:
-        rows.append(("Место построения", c.place.name, c.house_system))
+        rows.append(("Место встречи дня рождения", c.place.name, "по этому месту построена карта Соляра"))
     if c.precise and c.asc is not None:
-        rows.append(("Асцендент Соляра", fmt_deg(c.asc), ASC_MEANING[c.asc_sign]))
-        rows.append(("MC Соляра", fmt_deg(c.mc), "вершина карты: цели, статус и направление года"))
+        rows.append(("Настрой года (Асцендент Соляра)", fmt_deg(c.asc), ASC_MEANING[c.asc_sign]))
+        rows.append(("Вершина года (MC)", fmt_deg(c.mc), "цели, статус и направление роста"))
     else:
-        rows.append(("Асцендент Соляра", "не определяется",
-                     "для точных домов нужны время и город рождения; дома считаются от знака Солнца"))
+        rows.append(("Настрой года (Асцендент Соляра)", "не определяется",
+                     "для этой детали нужны точное время и город рождения"))
     sun = c.bodies["Солнце"]
-    rows.append((f"{PLANET_GLYPHS['Солнце']} Солнце", f"{sun.house} дом · {fmt_deg(sun.lon)}",
-                 ("главная тема года: " if c.precise else "") + HOUSE_THEMES[sun.house]))
+    rows.append((f"{PLANET_GLYPHS['Солнце']} Солнце — главная тема года", f"{sun.house} дом · {fmt_deg(sun.lon)}",
+                 HOUSE_THEMES[sun.house]))
     for name in TABLE_PLANETS:
         b = c.bodies[name]
         rows.append((f"{PLANET_GLYPHS[name]} {name}",
