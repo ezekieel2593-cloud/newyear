@@ -393,9 +393,9 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
                                             profile.get("birth_city") or "") if x),
                      "Уточняют асцендент и дома гороскопа.") + "</tr>",
         "<tr>" + (
-            _code_cell("Соляр 2027 · главный дом года",
-                       f"{chart.focus_label}",
-                       f"{HOUSE_THEMES[chart.focus_house]}. Включение Соляра: {chart.moment_text()}.", wide=True)
+            _code_cell(f"Соляр на {chart.guide} год · главная тема",
+                       f"{HOUSE_THEMES[chart.focus_house]}",
+                       f"Старт личного года: {chart.moment_short()}. {chart.focus_label}.", wide=True)
             if chart else
             _code_cell("Ключевой транзит 2027", "Юпитер · Сатурн", f"{key_transit(sign)}. {saturn_theme(sign)}.",
                        wide=True)
@@ -405,11 +405,11 @@ def build_report_html(profile: dict[str, Any], tariff: str, report_text: str) ->
     if chart:
         trs = "".join(f'<tr><td class="k">{escape(k)}</td><td class="v">{escape(v)}</td><td class="d">{escape(d)}</td></tr>'
                       for k, v, d in solar_table(chart))
-        caption = ("Карта построена на точный момент возвращения Солнца в натальный градус."
+        caption = ("Карта построена на точный момент возвращения Солнца в точку вашего рождения."
                    if chart.precise else
-                   "Солярная космограмма: без точного времени или города рождения дома отсчитываются от знака "
-                   "Солнца, Асцендент не определяется.")
-        solar_block = (f'<h3>Соляр 2027: ключевые показатели</h3><table class="solar">{trs}</table>'
+                   "Точное время или город рождения не указаны, поэтому часть деталей (например, Асцендент) уточнить нельзя. "
+                   "Главная тема года и помесячный прогноз всё равно рассчитаны.")
+        solar_block = (f'<h3>Соляр на {chart.guide} год: ключевые показатели</h3><table class="solar">{trs}</table>'
                        f'<p class="note" style="margin-top:0">{escape(caption)}</p>')
     rows = [
         "<tr>"

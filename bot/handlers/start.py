@@ -27,9 +27,9 @@ TIME_RE = re.compile(r"^([01]?\d|2[0-3])[:.\- ]([0-5]\d)$")
 # Направления, в которых строится карта Соляра 2027
 SOLAR_MODES = ("astro", "combo")
 SOLAR_QUESTION = (
-    "🎂 <b>Ещё один вопрос для точной карты Соляра</b>\n\n"
-    "В каком городе вы планируете встречать свой день рождения в 2027 году? "
-    "(Для точного построения карты Соляра)\n\n"
+    "🎂 <b>Ещё один важный вопрос</b>\n\n"
+    "В каком городе вы планируете встречать свой день рождения в 2027 году?\n"
+    "Это нужно, чтобы точнее рассчитать ваш личный год (Соляр) на 2027.\n\n"
     "Напиши название города или нажми кнопку 👇"
 )
 
@@ -300,7 +300,7 @@ async def _open_mode(message: Message, uid: int, mode: str, db: Database, llm: L
         return
 
     wait = await message.answer(
-        "🔭 Рассчитываю карту твоего Соляра 2027… Это займёт несколько секунд."
+        "🔭 Рассчитываю твой личный год (Соляр) на 2027… Это займёт несколько секунд."
         if mode in SOLAR_MODES else "🔭 Считываю энергии 2027 года… Это займёт несколько секунд."
     )
     await message.bot.send_chat_action(message.chat.id, "typing")
@@ -341,7 +341,7 @@ async def _after_solar(message: Message, state: FSMContext, uid: int, db: Databa
     if mode not in kb.MODE_TITLES:
         mode = "astro"
     if data.get("solar_then") == "purchase":
-        await message.answer("✅ Город Соляра сохранён: полный PDF будет построен по нему 👇",
+        await message.answer("✅ Город сохранён: полный PDF будет построен по нему 👇",
                              reply_markup=kb.purchase(mode))
         return
     await _open_mode(message, uid, mode, db, llm)
@@ -394,7 +394,7 @@ async def step_solar_city(message: Message, state: FSMContext, db: Database, llm
         return
     await db.save_profile(message.from_user.id, solar_city=city)
     if place:
-        await message.answer(f"📍 Город Соляра: <b>{escape(place.name)}</b> ✅")
+        await message.answer(f"📍 Город на день рождения 2027: <b>{escape(place.name)}</b> ✅")
     else:
         await message.answer(
             f"📍 Город «{escape(city)}» сохранён. Если он так и не найдётся на карте, "
