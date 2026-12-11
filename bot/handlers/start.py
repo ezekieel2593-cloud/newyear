@@ -1,6 +1,7 @@
 """Основной сценарий: меню → сбор данных → выбор направления → мини-прогноз."""
 from __future__ import annotations
 
+import logging
 import re
 from html import escape
 
@@ -32,6 +33,28 @@ SOLAR_QUESTION = (
     "Это нужно, чтобы точнее рассчитать ваш личный год (Соляр) на 2027.\n\n"
     "Напиши название города или нажми кнопку 👇"
 )
+
+CHANNEL_CHAT_ID = "@ladyadelinaa"
+SUB_OK_STATUSES = {"creator", "administrator", "member", "restricted"}
+SUB_REQUIRED_TEXT = (
+    "🔒 <b>Бесплатный мини-разбор доступен после подписки</b>\n\n"
+    "Подпишись на канал, чтобы получить свой бесплатный прогноз на 2027 год.\n"
+    "После подписки нажми кнопку «Проверить подписку» 👇"
+)
+
+
+async def is_channel_subscribed(bot, user_id: int) -> bool:
+    """Проверяет подписку на канал. При ошибке проверки не блокируем пользователя (fail-open)."""
+    try:
+        member = await bot.get_chat_member(CHANNEL_CHAT_ID, user_id)
+        return member.status in SUB_OK_STATUSES
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "Не удалось проверить подписку на канал %s для user_id=%s",
+            CHANNEL_CHAT_ID, user_id, exc_info=True,
+        )
+        # fail-open: чтобы бот не ломался, если канал недоступен/бот не админ
+        return True
 
 
 async def ask_name(message: Message, state: FSMContext) -> None:
@@ -283,6 +306,35 @@ async def choose_mode(call: CallbackQuery, state: FSMContext, db: Database, llm:
         return
     await _open_mode(call.message, uid, mode, db, llm)
 
+@router.callback_query(F.data.startswith("subcheck:"))
+async def subcheck(call: CallbackQuery, state: FSMContext, db: Database, llm: LLMService) -> None:
+    mode = call.data.split(":", 1)[1]
+    if mode not in kb.MODE_TITLES:
+        await call.answer()
+        return
+    uid = call.from_user.id
+    if not await is_channel_subscribed(call.message.bot, uid):
+        await call.answer(
+            "Подписка пока не найдена. Подпишись на канал и нажми «Проверить подписку» ещё раз 🙏",
+            show_alert=True,
+        )
+        return
+    user = await db.get_user(uid)
+    if not profile_ready(user):
+        await call.answer()
+        await call.message.answer(NEED_PROFILE, reply_markup=kb.main_menu())
+        return
+    await db.save_profile(uid, selected_mode=mode)
+    await call.answer("Подписка подтверждена! ✨")
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:  # noqa: BLE001
+        pass
+    if mode in SOLAR_MODES and not user.get("solar_city"):
+        await _ask_solar_city(call.message, state, mode, then="mode")
+        return
+    await _open_mode(call.message, uid, mode, db, llm)
+
 
 async def _open_mode(message: Message, uid: int, mode: str, db: Database, llm: LLMService) -> None:
     """Бесплатный мини-разбор по направлению (или предложение PDF, если он уже получен)."""
@@ -297,6 +349,10 @@ async def _open_mode(message: Message, uid: int, mode: str, db: Database, llm: L
             "Полная картина 2027 года по месяцам, деньгам и любви есть в персональном PDF 👇",
             reply_markup=kb.purchase(mode),
         )
+        return
+
+    if not await is_channel_subscribed(message.bot, uid):
+        await message.answer(SUB_REQUIRED_TEXT, reply_markup=kb.subscription_required(mode))
         return
 
     wait = await message.answer(
