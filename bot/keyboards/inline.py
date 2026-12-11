@@ -100,3 +100,15 @@ def cancel_to_tariffs() -> InlineKeyboardMarkup:
 
 def back_to_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[_btn("⬅️ В меню", "nav:menu")]])
+
+
+CHANNEL_URL = "https://t.me/ladyadelinaa"
+CHANNEL_USERNAME = "ladyadelinaa"
+
+
+def subscription_required(mode: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📣 Подписаться на канал", url=CHANNEL_URL)],
+        [_btn("✅ Я подписался(ась) — проверить", f"subcheck:{mode}")],
+        [_btn("⬅️ В меню", "nav:menu")],
+    ])
